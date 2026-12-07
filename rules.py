@@ -6,10 +6,12 @@ LLM은 숫자를 만들지 않는다. 모든 금액·기한·판정은 여기서
 """
 from __future__ import annotations
 
+from fractions import Fraction
+
 import calendar
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r2"
+RULES_VERSION = "2026.12-r3"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -297,14 +299,15 @@ def earned_income_deduction(gross: int) -> int:
     return min(d, 20_000_000)
 
 
-def normal_pension_cut(excess: int) -> int:
+def normal_pension_cut(excess) -> int:
+    """excess는 Fraction도 받는다: 구간은 원 미만까지 비교하고(공단 환산값과 일치) 금액은 원 미만 절사."""
     if excess <= 2_000_000:  # 2026 개정: 200만 원 이하 구간 면제
         return 0
     if excess <= 3_000_000:
-        return 150_000 + (excess - 2_000_000) * 15 // 100
+        return int(150_000 + (excess - 2_000_000) * 15 / Fraction(100))
     if excess <= 4_000_000:
-        return 300_000 + (excess - 3_000_000) * 20 // 100
-    return 500_000 + (excess - 4_000_000) * 25 // 100
+        return int(300_000 + (excess - 3_000_000) * 20 / Fraction(100))
+    return int(500_000 + (excess - 4_000_000) * 25 / Fraction(100))
 
 
 def pension_income_check(annual_gross_salary: int, months_worked: int,
@@ -320,13 +323,13 @@ def pension_income_check(annual_gross_salary: int, months_worked: int,
     inputs = {"총급여": gross, "종사개월": months, "사업소득금액": biz, "연금종류": pension_type}
     steps = {"근로소득공제": ded, "근로소득금액": earned, "월평균소득금액": monthly, "A값": A_VALUE_2026}
     if pension_type == "조기":
-        stop = monthly > A_VALUE_2026
+        stop = earned + biz > A_VALUE_2026 * months
         return _out("지급정지 대상" if stop else "지급정지 아님", "확정",
                     ["early_pension", "earned_income_deduction"], inputs, steps=steps,
                     note="월급이 아니라 근로소득금액(총급여−근로소득공제)을 종사 개월 수로 나눈 값으로 판정합니다. 연말 인센티브도 포함됩니다.")
-    excess = max(monthly - A_VALUE_2026, 0)
-    steps["초과소득월액"] = excess
-    return _out(normal_pension_cut(excess), "확정", ["normal_pension", "earned_income_deduction"],
+    exact = max(Fraction(earned + biz, months) - A_VALUE_2026, Fraction(0))
+    steps["초과소득월액"] = int(exact)
+    return _out(normal_pension_cut(exact), "확정", ["normal_pension", "earned_income_deduction"],
                 inputs, steps=steps, note="감액액은 월 기준이며 노령연금액의 1/2을 넘지 않습니다.")
 
 

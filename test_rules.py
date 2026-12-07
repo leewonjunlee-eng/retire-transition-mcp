@@ -122,8 +122,17 @@ def test_ics():
     assert ics.count("BEGIN:VEVENT") == 6
 
 
+def test_nps_published_band_thresholds():
+    # 국민연금공단 공표: 근로소득만 있을 때 총급여 75,865,403 / 88,496,982 / 101,094,013원 이상이 각 감액 구간 시작
+    cut = lambda g: r.pension_income_check(g, 12, pension_type="정상")["value"]
+    assert cut(75_865_402) == 0 and cut(75_865_403) == 150_000
+    assert cut(88_496_981) == 299_999 or cut(88_496_981) == 300_000
+    assert cut(88_496_982) == 300_000 and cut(101_094_013) == 500_000
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
