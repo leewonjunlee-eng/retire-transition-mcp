@@ -164,17 +164,20 @@ def retirement_tax(retirement_pay: int, years: int) -> dict:
              "과세표준": base, "환산산출세액": converted_tax, "산출세액_국세": national,
              "지방소득세": local, "합계": national + local}
     return _out(national + local, "확정", ["retirement_tax"],
-                {"퇴직급여": retirement_pay, "근속연수": years}, steps=steps)
+                {"퇴직급여": retirement_pay, "근속연수": years}, steps=steps,
+                성격="입력 기준 시산액(원천징수 모의계산). 실제 세액은 원천징수영수증과 국세청 결정에 따릅니다")
 
 
 def deferral(national_tax: int, retirement_pay: int, transferred: int) -> dict:
-    """연금계좌 이체분에 대한 이연퇴직소득세(국세)와 확정분."""
-    transferred = min(positive(transferred, "이체액"), retirement_pay)
+    """연금계좌 이체분에 대한 이연퇴직소득세(국세)와 이체하지 않은 몫의 세액."""
+    transferred = positive(transferred, "이체액", allow_zero=True)
+    if transferred > retirement_pay:
+        raise InputError(f"IRP 이체액({transferred:,}원)이 퇴직급여({retirement_pay:,}원)보다 큽니다. 두 금액을 다시 확인해 주세요")
     deferred = national_tax * transferred // retirement_pay
     return _out(deferred, "확정", ["deferral"],
                 {"산출세액_국세": national_tax, "퇴직급여": retirement_pay, "이체액": transferred},
                 steps={"이연퇴직소득세": deferred, "이연지방세": deferred // 10,
-                       "확정_국세": national_tax - deferred})
+                       "이체하지_않은_몫_국세": national_tax - deferred})
 
 
 # ---------- 2. 연금 인출 세금 ----------

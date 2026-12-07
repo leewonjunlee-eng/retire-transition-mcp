@@ -33,7 +33,7 @@ def test_main_turn1_tax_and_deferral():
 
 def test_irp_deferral_and_pension_tax():
     d = r.deferral(1_120_000, 100_000_000, 60_000_000)["steps"]
-    assert d["이연퇴직소득세"] == 672_000 and d["확정_국세"] == 448_000
+    assert d["이연퇴직소득세"] == 672_000 and d["이체하지_않은_몫_국세"] == 448_000
     p = r.pension_withdrawal_tax(672_000, 60_000_000, 60_000_000, 1, 10_000_000)["steps"]
     assert p["연금수령한도"] == 7_200_000
     assert p["한도내_세액"] == 56_448 and p["한도초과_세액"] == 31_360
@@ -126,9 +126,17 @@ def test_nps_published_band_thresholds():
     # 국민연금공단 공표: 근로소득만 있을 때 총급여 75,865,403 / 88,496,982 / 101,094,013원 이상이 각 감액 구간 시작
     cut = lambda g: r.pension_income_check(g, 12, pension_type="정상")["value"]
     assert cut(75_865_402) == 0 and cut(75_865_403) == 150_000
-    assert cut(88_496_981) == 299_999 or cut(88_496_981) == 300_000
+    assert cut(88_496_981) == 300_000
     assert cut(88_496_982) == 300_000 and cut(101_094_013) == 500_000
 
+
+
+def test_irp_transfer_over_pay_is_input_error():
+    try:
+        r.deferral(3_450_000, 200_000_000, 300_000_000)
+    except r.InputError:
+        return
+    raise AssertionError("InputError expected")
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

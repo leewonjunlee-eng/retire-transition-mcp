@@ -40,7 +40,7 @@ def safe(fn):
             return r.held(str(e), kwargs)
         except Exception as e:  # noqa: BLE001 - 판정 불가를 숨기지 않고 보류로 노출
             log.exception("tool %s failed", fn.__name__)
-            return r.held(f"계산 중 오류: {type(e).__name__}: {e}", kwargs)
+            return r.held("계산 중 예상하지 못한 오류가 났습니다. 입력값의 형식(날짜 YYYY-MM-DD, 금액은 원 단위 정수)을 확인해 주세요", kwargs)
     return wrapper
 
 
