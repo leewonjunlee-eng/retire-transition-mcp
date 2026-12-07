@@ -9,6 +9,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 import calendar
+import json
 from datetime import date, timedelta
 
 RULES_VERSION = "2026.12-r3"
@@ -65,8 +66,11 @@ def parse_date(s: str | None, label: str) -> date | None:
 
 
 def positive(v, label: str, allow_zero: bool = False) -> int:
+    """정수 금액. 모델이 "1,800,000원"·1800000.0처럼 보내도 받아들인다."""
     try:
-        n = int(v)
+        if isinstance(v, str):
+            v = v.replace(",", "").replace("원", "").strip()
+        n = int(float(v)) if isinstance(v, (str, float)) else int(v)
     except (TypeError, ValueError) as e:
         raise InputError(f"{label}은(는) 정수여야 합니다: {v}") from e
     if n < 0 or (n == 0 and not allow_zero):
@@ -372,8 +376,44 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
 _STOPPED = ("정지", "취소", "중단")
 
 
-def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dict:
+_ALIASES = {"name": ("name", "항목", "이름", "내용"), "amount": ("amount", "금액", "액수"),
+            "date": ("date", "날짜", "입금일", "입금예정일"), "status": ("status", "상태")}
+
+
+def records(v, label: str) -> list[dict]:
+    """목록 인자를 정규화한다. JSON 문자열, 단일 객체, 한글 키도 받는다."""
+    if v is None or v == "":
+        return []
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError as e:
+            raise InputError(f"{label}은(는) [{{name, amount}}] 형식의 목록이어야 합니다") from e
+    if isinstance(v, dict):
+        v = [v]
+    if not isinstance(v, list):
+        raise InputError(f"{label}은(는) 목록이어야 합니다")
+    out = []
+    for item in v:
+        if isinstance(item, str):
+            item = json.loads(item)
+        if not isinstance(item, dict):
+            raise InputError(f"{label}의 각 항목은 {{name, amount}} 객체여야 합니다")
+        norm = dict(item)
+        for key, names in _ALIASES.items():
+            if key not in norm:
+                for n in names:
+                    if n in item:
+                        norm[key] = item[n]
+                        break
+        out.append(norm)
+    return out
+
+
+def cashflow_month(month: str, expenses, incomes) -> dict:
     """month: 'YYYY-MM'. incomes 항목: {name, amount, date(YYYY-MM-DD, 선택), status('정지'면 제외)}."""
+    month = str(month).strip()[:7]
+    expenses, incomes = records(expenses, "지출"), records(incomes, "수입")
     if len(month) != 7 or month[4] != "-":
         raise InputError(f"월 형식이 잘못됐습니다(YYYY-MM): {month}")
     included, excluded = [], []
@@ -395,7 +435,10 @@ def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dic
 
 
 # ---------- 8. 달력 파일 ----------
-def export_ics(rows: list[dict], remind_days: int = 7) -> str:
+def export_ics(rows, remind_days: int = 7) -> str:
+    if isinstance(rows, dict) and isinstance(rows.get("value"), list):
+        rows = rows["value"]
+    rows = records(rows, "기한표")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//retire-transition-manager//KO", "CALSCALE:GREGORIAN"]
     for i, r in enumerate(rows):
         when = r.get("권장처리일") or r.get("기한")

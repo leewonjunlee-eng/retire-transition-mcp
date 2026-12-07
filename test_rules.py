@@ -1,3 +1,4 @@
+import json
 """정답표 검증. 배포 전에 `python test_rules.py`가 통과해야 한다."""
 from datetime import date
 
@@ -137,6 +138,26 @@ def test_irp_transfer_over_pay_is_input_error():
     except r.InputError:
         return
     raise AssertionError("InputError expected")
+
+
+def test_cashflow_accepts_json_strings_and_korean_keys():
+    exp = '[{"name": "생활비", "amount": "1,800,000원"}, {"항목": "건보료", "금액": 124000}]'
+    inc = [{"name": "임대", "amount": 400000, "date": "2026-12-10", "status": "예정"},
+           '{"name": "조기노령연금", "amount": 1000000.0, "date": "2026-12-25", "status": "예정"}']
+    assert r.cashflow_month("2026-12", exp, inc)["value"] == 524_000
+    rows = r.deadlines("2026-11-25", "2026-09-30", "2026-10-01", "2026-11-10")
+    assert r.export_ics(json.dumps(rows["value"], ensure_ascii=False)).count("BEGIN:VEVENT") == 6
+    assert r.export_ics(rows).count("BEGIN:VEVENT") == 6
+
+
+def test_tool_schemas_declare_item_properties():
+    """속성 없는 object 항목은 Builder에서 {}로 비워진다(2026-12-07 Playground에서 확인)."""
+    import asyncio
+    import server
+    tools = {t.name: t.inputSchema for t in asyncio.run(server.mcp.list_tools())}
+    assert "$ref" not in json.dumps(tools)
+    for name, arg in (("cashflow_month", "expenses"), ("cashflow_month", "incomes"), ("export_ics", "rows")):
+        assert tools[name]["properties"][arg]["items"]["properties"], (name, arg)
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

@@ -5,6 +5,7 @@ import functools
 import logging
 import os
 from datetime import date
+from typing import TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -112,9 +113,29 @@ def unemployment_benefit(avg_daily_wage: int | None = None, age_at_separation: i
     return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled)
 
 
+# 목록 항목은 속성을 명시해야 한다. 속성 없는 object 스키마는 Builder 호출 계층에서 {}로 비워진다.
+class Expense(TypedDict):
+    name: str
+    amount: int
+
+
+class Income(TypedDict, total=False):
+    name: str
+    amount: int
+    date: str
+    status: str
+
+
+class DeadlineRow(TypedDict, total=False):
+    항목: str
+    기한: str
+    권장처리일: str
+    근거: str
+
+
 @mcp.tool(annotations=PURE)
 @safe
-def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dict:
+def cashflow_month(month: str, expenses: list[Expense], incomes: list[Income]) -> dict:
     """월별 생활비 부족액(+) 또는 여유액(-). month='YYYY-MM'.
     expenses: [{name, amount}], incomes: [{name, amount, date(YYYY-MM-DD), status}].
     status가 '정지'면 제외하고, 입금일이 그 달 밖이면 제외한다."""
@@ -123,10 +144,31 @@ def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dic
 
 @mcp.tool(annotations=PURE)
 @safe
-def export_ics(rows: list[dict], remind_days: int = 7) -> dict:
+def export_ics(rows: list[DeadlineRow], remind_days: int = 7) -> dict:
     """deadlines 결과의 value(행 목록)를 그대로 넣으면 iCalendar(.ics) 텍스트를 만든다(권장처리일과 7일 전 준비일)."""
     return {"filename": "일정.ics", "content": r.export_ics(rows, remind_days),
             "rules_version": r.RULES_VERSION}
+
+
+def _inline_refs(schema: dict) -> dict:
+    """$ref를 풀어 넣는다. 호출 계층이 $defs를 해석하지 못해도 항목 속성이 남도록."""
+    defs = schema.pop("$defs", {})
+
+    def walk(node):
+        if isinstance(node, dict):
+            ref = node.get("$ref", "")
+            if ref.startswith("#/$defs/"):
+                return walk(dict(defs[ref.split("/")[-1]]))
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    return walk(schema)
+
+
+for _tool in mcp._tool_manager.list_tools():
+    _tool.parameters = _inline_refs(_tool.parameters)
 
 
 if __name__ == "__main__":
