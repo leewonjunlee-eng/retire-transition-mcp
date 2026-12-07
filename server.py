@@ -1,10 +1,13 @@
 """은퇴 전환 매니저 MCP 서버 (Streamable HTTP, 포트 8000, 경로 /mcp)."""
 from __future__ import annotations
 
+import functools
+import logging
 import os
 from datetime import date
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 import rules as r
 
@@ -21,7 +24,28 @@ mcp = FastMCP(
 )
 
 
-@mcp.tool()
+log = logging.getLogger("retire-rules")
+
+# 모든 도구는 순수 계산: 외부 호출·저장·변경 없음, 같은 입력이면 같은 결과.
+PURE = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+
+def safe(fn):
+    """입력 오류는 '보류'와 이유로 돌려준다. 예상 못 한 오류도 도구 실패 대신 보류로 남긴다."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except r.InputError as e:
+            return r.held(str(e), kwargs)
+        except Exception as e:  # noqa: BLE001 - 판정 불가를 숨기지 않고 보류로 노출
+            log.exception("tool %s failed", fn.__name__)
+            return r.held(f"계산 중 오류: {type(e).__name__}: {e}", kwargs)
+    return wrapper
+
+
+@mcp.tool(annotations=PURE)
+@safe
 def retirement_tax(retirement_pay: int, service_years: int | None = None,
                    hire_date: str | None = None, retire_date: str | None = None,
                    excluded_months: int = 0, irp_transfer: int = 0) -> dict:
@@ -31,32 +55,37 @@ def retirement_tax(retirement_pay: int, service_years: int | None = None,
         if not (hire_date and retire_date):
             return {"status": "보류", "reason": "근속연수 또는 입사일·퇴사일이 필요합니다",
                     "rules_version": r.RULES_VERSION}
-        service_years = r.service_years(date.fromisoformat(hire_date),
-                                        date.fromisoformat(retire_date), excluded_months)
+        service_years = r.service_years(r.parse_date(hire_date, "입사일"),
+                                        r.parse_date(retire_date, "퇴사일"), excluded_months)
     out = r.retirement_tax(retirement_pay, service_years)
     if irp_transfer:
         out["deferral"] = r.deferral(out["steps"]["산출세액_국세"], retirement_pay, irp_transfer)
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def pension_withdrawal_tax(deferred_tax: int, deferred_income: int, account_value: int,
-                           receipt_year: int, withdrawal: int) -> dict:
+                           receipt_year: int, withdrawal: int,
+                           actual_receipt_years: int | None = None) -> dict:
     """IRP 등 연금계좌에서 이연퇴직소득을 연금으로 인출할 때의 세액.
     연금수령한도(평가액/(11-연차)×120%) 안은 70%(10년 이하)·60%(10년 초과)·50%(20년 초과) 세율."""
-    return r.pension_withdrawal_tax(deferred_tax, deferred_income, account_value, receipt_year, withdrawal)
+    return r.pension_withdrawal_tax(deferred_tax, deferred_income, account_value, receipt_year, withdrawal,
+                                    actual_receipt_years)
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def deadlines(base_date: str, separation_date: str | None = None, payment_date: str | None = None,
               first_regional_due: str | None = None) -> dict:
     """기준일(base_date) 기준 기관별 마감표: 과세이연(퇴직금 지급일+60일), 건보 임의계속가입
-    (첫 지역보험료 납부기한+2개월 전), 구직급여 수급기간(이직 다음 날부터 12개월).
-    기산일이 없는 행만 '보류'로 둔다. base_date는 반드시 사용자 입력값을 쓴다."""
+    (첫 지역보험료 납부기한+2개월), 구직급여 수급기간(이직 다음 날부터 12개월).
+    기산일이 없는 행만 '보류'로 둔다. 기한이 주말이면 '권장처리일'(직전 평일)을 함께 준다. base_date는 반드시 사용자 입력값을 쓴다."""
     return r.deadlines(base_date, separation_date, payment_date, first_regional_due)
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def nhis_compare(months_insured_in_18: int, regional_premium: int | None = None,
                  avg_monthly_salary: int | None = None, voluntary_notice: int | None = None) -> dict:
     """건강보험 지역가입 고지액과 임의계속가입 보험료를 비교한다.
@@ -65,7 +94,8 @@ def nhis_compare(months_insured_in_18: int, regional_premium: int | None = None,
     return r.nhis_voluntary(months_insured_in_18, avg_monthly_salary, regional_premium, voluntary_notice)
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def pension_income_check(annual_gross_salary: int, months_worked: int, business_income: int = 0,
                          pension_type: str = "조기") -> dict:
     """재취업 소득이 국민연금에 주는 영향. pension_type='조기'면 월평균소득금액이 A값(3,193,511원)을
@@ -73,13 +103,17 @@ def pension_income_check(annual_gross_salary: int, months_worked: int, business_
     return r.pension_income_check(annual_gross_salary, months_worked, business_income, pension_type)
 
 
-@mcp.tool()
-def unemployment_daily_amount(avg_daily_wage: int) -> dict:
-    """구직급여 1일 지급액: 이직 전 1일 평균임금×60%, 상한 68,100원·하한 66,048원(2026)."""
-    return r.ui_daily_amount(avg_daily_wage)
+@mcp.tool(annotations=PURE)
+@safe
+def unemployment_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
+                         insured_years: float | None = None, disabled: bool = False) -> dict:
+    """구직급여: 1일 지급액(이직 전 1일 평균임금×60%, 상한 68,100원·하한 66,048원)과
+    소정급여일수(이직일 나이 50세 이상/장애인 여부 × 피보험기간, 120~270일)."""
+    return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled)
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dict:
     """월별 생활비 부족액(+) 또는 여유액(-). month='YYYY-MM'.
     expenses: [{name, amount}], incomes: [{name, amount, date(YYYY-MM-DD), status}].
@@ -87,9 +121,10 @@ def cashflow_month(month: str, expenses: list[dict], incomes: list[dict]) -> dic
     return r.cashflow_month(month, expenses, incomes)
 
 
-@mcp.tool()
+@mcp.tool(annotations=PURE)
+@safe
 def export_ics(rows: list[dict], remind_days: int = 7) -> dict:
-    """deadlines 결과의 행 목록으로 iCalendar(.ics) 텍스트를 만든다(마감일과 사전 확인일)."""
+    """deadlines 결과의 value(행 목록)를 그대로 넣으면 iCalendar(.ics) 텍스트를 만든다(권장처리일과 7일 전 준비일)."""
     return {"filename": "일정.ics", "content": r.export_ics(rows, remind_days),
             "rules_version": r.RULES_VERSION}
 

@@ -41,12 +41,15 @@ def test_irp_deferral_and_pension_tax():
 
 def test_main_turn2_nhis():
     d = r.deadlines("2026-11-25", "2026-09-30", "2026-10-01", "2026-11-10")["value"]
-    assert d[1]["기한"] == "2027-01-10 전" and d[1]["D-day"] == "D-46"
+    assert d[1]["기한"] == "2027-01-10" and d[1]["요일"] == "일" and d[1]["D-day"] == "D-46"
+    assert d[1]["권장처리일"] == "2027-01-08" and "주의" in d[1]
     assert d[2]["기한"] == "2027-09-30"
-    n = r.nhis_voluntary(15, 3_000_000, 186_000)
-    assert n["eligible"] and n["voluntary_detail"]["건강보험료(50%경감)"] == 107_850
-    assert n["voluntary_monthly"] == 107_850 + 14_170
-    assert n["monthly_difference"] == 186_000 - 122_020
+    n = r.nhis_voluntary(15, None, 186_000, 124_000)  # 공단 안내액 기준(메인 시나리오)
+    assert n["eligible"] and n["monthly_difference"] == 62_000 and n["status"].startswith("확정")
+    e = r.nhis_voluntary(15, 3_000_000, 186_000)  # 보수월액 추정 경로
+    assert e["voluntary_detail"]["건강보험료(50% 경감)"] == 107_850
+    assert e["voluntary_detail"]["장기요양보험료(추정)"] == 28_340
+    assert e["status"].startswith("추정")
     assert r.nhis_voluntary(11, 3_000_000, 186_000)["eligible"] is False
 
 
@@ -58,21 +61,21 @@ def _dec(pension_status=None, family=None):
         inc[0] = {**inc[0], "status": pension_status}
     if family:
         inc.append({"name": "가족지원", "amount": family, "date": "2026-12-20"})
-    exp = [{"name": "생활비", "amount": 1_800_000}, {"name": "건강보험료(임의계속)", "amount": 122_020}]
+    exp = [{"name": "생활비", "amount": 1_800_000}, {"name": "건강보험료(임의계속)", "amount": 124_000}]
     return r.cashflow_month("2026-12", exp, inc)["value"]
 
 
 def test_main_turns_3_to_5_cashflow():
-    assert _dec() == 522_020
-    assert _dec("정지") == 1_522_020
-    assert _dec("정지", 1_600_000) == -77_980
+    assert _dec() == 524_000
+    assert _dec("지급정지") == 1_524_000
+    assert _dec("지급정지", 1_600_000) == -76_000
 
 
 def test_scenario3_missing_payment_holds_only_that_row():
     out = r.deadlines("2026-12-01", "2026-09-30", None, "2026-11-10")
     rows = out["value"]
     assert rows[0]["상태"] == "보류" and out["held_items"] == ["퇴직금 IRP 이체(과세이연)"]
-    assert rows[1]["기한"] == "2027-01-10 전" and rows[2]["상태"] == "진행 중"
+    assert rows[1]["기한"] == "2027-01-10" and rows[2]["상태"] == "진행 중"
 
 
 def test_deadline_passed():
@@ -93,14 +96,29 @@ def test_pension_income():
 
 
 def test_ui_amount():
-    assert r.ui_daily_amount(150_000)["value"] == 68_100
-    assert r.ui_daily_amount(60_000)["value"] == 66_048
+    assert r.ui_benefit(150_000)["value"]["1일_구직급여"] == 68_100
+    assert r.ui_benefit(60_000)["value"]["1일_구직급여"] == 66_048
+    v = r.ui_benefit(150_000, 60, 30)["value"]
+    assert v["소정급여일수"] == 270 and v["총액_최대"] == 68_100 * 270
+    assert r.ui_benefit(None, 45, 4)["value"]["소정급여일수"] == 180
+    assert r.ui_benefit()["status"] == "보류"
+
+
+def test_bad_input_raises_input_error():
+    for call in (lambda: r.deadlines("2026/11/25", None, None, None),
+                 lambda: r.retirement_tax(100, 0),
+                 lambda: r.pension_income_check(1, 13)):
+        try:
+            call()
+        except r.InputError:
+            continue
+        raise AssertionError("InputError expected")
 
 
 def test_ics():
     rows = r.deadlines("2026-11-25", "2026-09-30", "2026-10-01", "2026-11-10")["value"]
     ics = r.export_ics(rows)
-    assert "DTSTART;VALUE=DATE:20261130" in ics and "DTSTART;VALUE=DATE:20270109" in ics
+    assert "DTSTART;VALUE=DATE:20261130" in ics and "DTSTART;VALUE=DATE:20270108" in ics
     assert ics.count("BEGIN:VEVENT") == 6
 
 
