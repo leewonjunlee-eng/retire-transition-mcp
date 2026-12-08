@@ -12,7 +12,7 @@ import calendar
 import json
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r3"
+RULES_VERSION = "2026.12-r4"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -20,6 +20,7 @@ NHIS_RATE_BP = 719  # 건강보험료율 7.19% (만분율)
 LTC_RATE_PPM = 9_448  # 장기요양보험료율 0.9448% (백만분율)
 UI_DAILY_CAP = 68_100  # 구직급여 1일 상한(2026.1.1 이후 이직자)
 UI_DAILY_FLOOR = 66_048  # 구직급여 1일 하한(2026, 10,320원×8h×80%)
+UI_DAILY_FLOOR_2027 = 68_480  # 2027.1.1 이후 이직자(최저임금 10,700원×8h×80%, 2026-08-05 고시)
 WEEKDAY_KO = "월화수목금토일"
 
 BASIS = {
@@ -88,8 +89,35 @@ def weekday_ko(d: date) -> str:
     return WEEKDAY_KO[d.weekday()]
 
 
+# 관공서 공휴일(대체·선거일 포함). 출처: 한국천문연구원 월력요항 2026·2027, 인사혁신처 2026-04-29(노동절·제헌절).
+HOLIDAYS = {date.fromisoformat(x): n for x, n in (
+    ("2026-01-01", "1월1일"), ("2026-02-16", "설 연휴"), ("2026-02-17", "설날"), ("2026-02-18", "설 연휴"),
+    ("2026-03-01", "3·1절"), ("2026-03-02", "대체공휴일"), ("2026-05-01", "노동절"), ("2026-05-05", "어린이날"),
+    ("2026-05-24", "부처님오신날"), ("2026-05-25", "대체공휴일"), ("2026-06-03", "지방선거일"), ("2026-06-06", "현충일"),
+    ("2026-07-17", "제헌절"), ("2026-08-15", "광복절"), ("2026-08-17", "대체공휴일"), ("2026-09-24", "추석 연휴"),
+    ("2026-09-25", "추석"), ("2026-09-26", "추석 연휴"), ("2026-10-03", "개천절"), ("2026-10-05", "대체공휴일"),
+    ("2026-10-09", "한글날"), ("2026-12-25", "기독탄신일"),
+    ("2027-01-01", "1월1일"), ("2027-02-06", "설 연휴"), ("2027-02-07", "설날"), ("2027-02-08", "설 연휴"),
+    ("2027-02-09", "대체공휴일"), ("2027-03-01", "3·1절"), ("2027-05-01", "노동절"), ("2027-05-03", "대체공휴일"),
+    ("2027-05-05", "어린이날"), ("2027-05-13", "부처님오신날"), ("2027-06-06", "현충일"), ("2027-07-17", "제헌절"),
+    ("2027-07-19", "대체공휴일"), ("2027-08-15", "광복절"), ("2027-08-16", "대체공휴일"), ("2027-09-14", "추석 연휴"),
+    ("2027-09-15", "추석"), ("2027-09-16", "추석 연휴"), ("2027-10-03", "개천절"), ("2027-10-04", "대체공휴일"),
+    ("2027-10-09", "한글날"), ("2027-10-11", "대체공휴일"), ("2027-12-25", "기독탄신일"), ("2027-12-27", "대체공휴일"),
+)}
+HOLIDAY_YEARS = {d.year for d in HOLIDAYS}
+
+
+def is_off(d: date) -> bool:
+    return d.weekday() >= 5 or d in HOLIDAYS
+
+
+def day_label(d: date) -> str:
+    return f"{weekday_ko(d)}, {HOLIDAYS[d]}" if d in HOLIDAYS else weekday_ko(d)
+
+
 def prev_weekday(d: date) -> date:
-    while d.weekday() >= 5:
+    """직전 영업일(주말·공휴일 제외)."""
+    while is_off(d):
         d -= timedelta(days=1)
     return d
 
@@ -221,8 +249,11 @@ def _row(item: str, due: date | None, base: date, start_label: str, basis_keys: 
            "상태": "기한 경과" if days < 0 else "진행 중",
            "기산점": start_label, "근거": basis, "권장처리일": safe.isoformat()}
     if safe != due:
-        row["주의"] = (f"기한이 {weekday_ko(due)}요일입니다. 민법 §161에 따라 다음 평일로 연장될 수 있으나 "
-                     f"기관 확인 전에는 직전 평일 {safe.isoformat()}({weekday_ko(safe)})까지 처리하세요.")
+        what = f"{HOLIDAYS[due]}(공휴일)" if due in HOLIDAYS else f"{weekday_ko(due)}요일"
+        row["주의"] = (f"기한이 {what}입니다. 민법 §161에 따라 다음 영업일로 연장될 수 있으나 "
+                     f"기관 확인 전에는 직전 영업일 {safe.isoformat()}({day_label(safe)})까지 처리하세요.")
+    if due.year not in HOLIDAY_YEARS:
+        row["공휴일_미반영"] = f"{due.year}년 공휴일 표가 없어 주말만 반영했습니다"
     return row
 
 
@@ -249,7 +280,7 @@ def deadlines(base_date: str, separation_date: str | None, payment_date: str | N
     return _out(rows, "일부 보류" if held_items else "확정", ["deferral", "nhis_voluntary", "ui_period"],
                 {"기준일": base_date, "이직일": separation_date, "퇴직금지급일": payment_date,
                  "첫지역보험료납부기한": first_regional_due},
-                held_items=held_items, note="공휴일 여부는 반영하지 않았습니다. 권장처리일이 공휴일이면 그 전 평일에 처리하세요.")
+                held_items=held_items, note="권장처리일은 주말과 관공서 공휴일(2026·2027 월력요항)을 피한 직전 영업일입니다.")
 
 
 # ---------- 4. 건강보험 비교 ----------
@@ -347,17 +378,26 @@ _UI_DAYS = {  # 피보험기간 하한(년): (50세 미만, 50세 이상·장애
 
 
 def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
-               insured_years: float | None = None, disabled: bool = False) -> dict:
+               insured_years: float | None = None, disabled: bool = False,
+               separation_date: str | None = None) -> dict:
     inputs = {"1일평균임금": avg_daily_wage, "이직일_나이": age_at_separation,
-              "피보험기간(년)": insured_years, "장애인": disabled}
+              "피보험기간(년)": insured_years, "장애인": disabled, "이직일": separation_date}
+    sep = parse_date(separation_date, "이직일")
+    new_year = bool(sep and sep >= date(2027, 1, 1))
+    floor = UI_DAILY_FLOOR_2027 if new_year else UI_DAILY_FLOOR
+    cap = max(UI_DAILY_CAP, floor)  # 고용보험법 §46②: 최저구직급여일액이 상한보다 크면 최저액
     out = {}
+    extra = {}
+    if new_year:
+        extra["기준값_변경"] = ("2027.1.1 이후 이직이라 2027 최저임금 기준 하한 68,480원을 적용했습니다. "
+                             "상한 개정 시행령이 공포되면 상한이 달라질 수 있습니다")
     if avg_daily_wage is not None:
         wage = positive(avg_daily_wage, "1일 평균임금")
         raw = wage * 60 // 100
-        amt = min(max(raw, UI_DAILY_FLOOR), UI_DAILY_CAP)
+        amt = min(max(raw, floor), cap)
         out["1일_구직급여"] = amt
         out["산식"] = {"기초일액x60%": raw,
-                     "적용": "상한" if raw > UI_DAILY_CAP else ("하한" if raw < UI_DAILY_FLOOR else "산식")}
+                     "적용": "상한" if raw > cap else ("하한" if raw < floor else "산식")}
     if age_at_separation is not None and insured_years is not None:
         if insured_years < 0:
             raise InputError("피보험기간은 0 이상이어야 합니다")
@@ -368,8 +408,8 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
             out["총액_최대"] = out["1일_구직급여"] * days
     if not out:
         return held("1일 평균임금, 또는 이직일 나이와 피보험기간이 필요합니다", inputs)
-    return _out(out, "확정", ["ui_amount", "ui_days"], inputs,
-                note="수급자격 인정(비자발적 이직 등)은 고용센터가 판정합니다.")
+    return _out(out, "확인 필요" if new_year else "확정", ["ui_amount", "ui_days"], inputs,
+                note="수급자격 인정(비자발적 이직 등)은 고용센터가 판정합니다.", **extra)
 
 
 # ---------- 7. 월 현금흐름 ----------
@@ -432,6 +472,74 @@ def cashflow_month(month: str, expenses, incomes) -> dict:
                 summary={"지출합계": exp_total, "수입합계": inc_total,
                          "판정": f"부족 {gap:,}원" if gap > 0 else f"여유 {-gap:,}원"},
                 included_incomes=included, excluded_incomes=excluded)
+
+
+# ---------- 9. 기준값 점검(법·고시 변경 확인) ----------
+# 각 기준값이 언제부터 언제까지 맞는 값인지, 이미 공표된 다음 값은 무엇인지. 2026-12-08 공식 출처로 확인.
+# until=None 은 개정 전까지 계속. next_from/next 는 이미 공표·의결된 다음 값(없으면 None).
+RULE_TABLE = [
+    {"항목": "구직급여 1일 하한", "값": "66,048원(최저임금 10,320원×8×80%)", "from": "2026-01-01", "until": "2026-12-31",
+     "next_from": "2027-01-01", "next_until": "2027-12-31", "next": "68,480원(2027 최저임금 10,700원 고시, 2026-08-05)", "keys": ["unemployment_benefit"],
+     "출처": "https://www.minimumwage.go.kr/minWage/policy/decisionMain.do"},
+    {"항목": "구직급여 1일 상한", "값": "68,100원", "from": "2026-01-01", "until": None,
+     "pending": "상한 산식을 최저임금 연동으로 바꾸는 시행령 개정안 입법예고(고용노동부공고 제2026-446호, 2027-01-01 시행 예정, 공포 전)",
+     "keys": ["unemployment_benefit"], "출처": "https://www.moel.go.kr/info/lawinfo/lawmaking/view.do?bbs_seq=20260900700"},
+    {"항목": "건강보험료율", "값": "7.19%", "from": "2026-01-01", "until": "2026-12-31",
+     "next_from": "2027-01-01", "next_until": "2027-12-31", "next": "7.19%(동결, 2026-09-08 건정심)", "keys": ["nhis_compare"],
+     "출처": "https://www.korea.kr/policy/civilView.do?newsId=156780681"},
+    {"항목": "장기요양보험료율", "값": "소득 대비 0.9448%", "from": "2026-01-01", "until": "2026-12-31",
+     "next_from": "2027-01-01", "next_until": "2027-12-31", "next": "소득 대비 0.9994%(2026-10-30 장기요양위원회 의결)", "keys": ["nhis_compare"],
+     "출처": "https://www.korea.kr/news/policyNewsView.do?newsId=148974757"},
+    {"항목": "국민연금 A값(소득활동 판단)", "값": "3,193,511원", "from": "2026-01-01", "until": "2026-12-31",
+     "next_from": "2027-01-01", "next": None, "keys": ["pension_income_check"],
+     "출처": "https://www.nps.or.kr/pnsinfo/ntpsklg/getOHAF0095M0.do"},
+    {"항목": "재직자 노령연금 감액(A값+200만 원 미만 면제)", "값": "2026-06-17 시행", "from": "2026-06-17", "until": None,
+     "keys": ["pension_income_check"], "출처": "https://mohw.go.kr/board.es?act=view&bid=0027&list_no=1490872&mid=a10503010100"},
+    {"항목": "퇴직소득 근속연수공제·환산급여공제", "값": "소득세법 §48 현행 표", "from": "2023-01-01", "until": None,
+     "keys": ["retirement_tax"], "출처": "https://law.go.kr/LSW/lsRvsDocListP.do?lsId=001565"},
+    {"항목": "이연퇴직소득 연금수령 세율 70·60·50%", "값": "50%(20년 초과)는 2026-01-01 시행", "from": "2026-01-01", "until": None,
+     "keys": ["pension_withdrawal_tax"], "출처": "https://www.law.go.kr/LSW/lsRvsDocInfoR.do?lsiSeq=280405"},
+    {"항목": "임의계속가입 보험료 50% 경감", "값": "보험료 경감고시 §9", "from": "2026-01-01", "until": None,
+     "review": "2027-06-30", "keys": ["nhis_compare"], "출처": "https://www.nhis.or.kr/lm/lmxsrv/law/lawFullContent.do?SEQ=1400"},
+    {"항목": "관공서 공휴일 표", "값": "2026·2027 월력요항", "from": "2026-01-01", "until": "2027-12-31",
+     "keys": ["deadlines"], "출처": "https://astro.kasi.re.kr/life/post/calendarData?search_year=2027"},
+]
+CHECKED_ON = "2026-12-08"
+
+
+def rules_check(base_date: str, event_dates: list[str] | None = None) -> dict:
+    """기준일(그리고 퇴직일·이직일 같은 사건 날짜)에 이 도구의 기준값이 그대로 맞는지 점검한다.
+    상태: 적용 중 / 다음 값 공표됨(기준일 또는 사건일이 새 값 구간) / 개정 예정(공포 전) / 갱신 확인 필요(유효기간 지남, 새 값 미공표)."""
+    base = parse_date(base_date, "기준일")
+    if base is None:
+        raise InputError("기준일이 필요합니다")
+    days = [base] + [d for d in (parse_date(x, "사건 날짜") for x in (event_dates or [])) if d]
+    rows = []
+    for r in RULE_TABLE:
+        until = date.fromisoformat(r["until"]) if r.get("until") else None
+        late = [d for d in days if until and d > until]
+        row = {"항목": r["항목"], "현재값": r["값"], "적용기간": f"{r['from']}~{r.get('until') or '개정 전까지'}",
+               "관련도구": r["keys"], "출처": r["출처"]}
+        next_until = date.fromisoformat(r["next_until"]) if r.get("next_until") else None
+        if late and r.get("next") and not (next_until and max(late) > next_until):
+            row["상태"] = "다음 값 공표됨"
+            row["다음값"] = f"{r['next_from']}부터 {r['next']}"
+        elif late:
+            row["상태"] = "갱신 확인 필요"
+            row["사유"] = f"{max(late).isoformat()}은 적용기간 밖이고 새 값이 아직 공표되지 않았습니다"
+        elif r.get("pending"):
+            row["상태"] = "개정 예정"
+            row["사유"] = r["pending"]
+        elif r.get("review") and base >= date.fromisoformat(r["review"]):
+            row["상태"] = "갱신 확인 필요"
+            row["사유"] = f"재검토 기한 {r['review']} 지남"
+        else:
+            row["상태"] = "적용 중"
+        rows.append(row)
+    flagged = [r for r in rows if r["상태"] != "적용 중"]
+    return _out(rows, "확인 필요" if any(r["상태"] == "갱신 확인 필요" for r in rows) else "확정", [],
+                {"기준일": base_date, "사건날짜": event_dates or []},
+                flagged=[f"{r['항목']}: {r['상태']}" for r in flagged], checked_on=CHECKED_ON)
 
 
 # ---------- 8. 달력 파일 ----------

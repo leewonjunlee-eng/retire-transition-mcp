@@ -159,9 +159,30 @@ def test_tool_schemas_declare_item_properties():
     for name, arg in (("cashflow_month", "expenses"), ("cashflow_month", "incomes"), ("export_ics", "rows")):
         assert tools[name]["properties"][arg]["items"]["properties"], (name, arg)
 
+
+def test_holiday_aware_recommended_day():
+    d = r.deadlines("2026-12-08", None, "2026-11-03", None)["value"][0]
+    assert d["기한"] == "2027-01-02" and d["권장처리일"] == "2026-12-31"  # 토요일 기한, 1/1 신정 건너뜀
+    d = r.deadlines("2027-09-01", None, "2027-07-17", None)["value"][0]
+    assert d["기한"] == "2027-09-15" and d["권장처리일"] == "2027-09-13" and "추석" in d["주의"]
+
+
+def test_rules_check_by_date():
+    assert r.rules_check("2026-12-08")["status"] == "확정"
+    c = r.rules_check("2026-12-08", ["2027-01-15"])
+    assert "구직급여 1일 하한: 다음 값 공표됨" in c["flagged"]
+    assert "국민연금 A값(소득활동 판단): 갱신 확인 필요" in c["flagged"]
+    assert "구직급여 1일 하한: 갱신 확인 필요" in r.rules_check("2028-02-01")["flagged"]
+
+
+def test_ui_floor_follows_separation_year():
+    assert r.ui_benefit(80_000, separation_date="2026-12-31")["value"]["1일_구직급여"] == 66_048
+    u = r.ui_benefit(80_000, separation_date="2027-01-02")
+    assert u["value"]["1일_구직급여"] == 68_480 and u["status"] == "확인 필요"
+    assert r.ui_benefit(200_000, separation_date="2027-01-02")["value"]["1일_구직급여"] == 68_480
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
             print("ok", name)
-

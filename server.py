@@ -81,7 +81,7 @@ def deadlines(base_date: str, separation_date: str | None = None, payment_date: 
               first_regional_due: str | None = None) -> dict:
     """기준일(base_date) 기준 기관별 마감표: 과세이연(퇴직금 지급일+60일), 건보 임의계속가입
     (첫 지역보험료 납부기한+2개월), 구직급여 수급기간(이직 다음 날부터 12개월).
-    기산일이 없는 행만 '보류'로 둔다. 기한이 주말이면 '권장처리일'(직전 평일)을 함께 준다. base_date는 반드시 사용자 입력값을 쓴다."""
+    기산일이 없는 행만 '보류'로 둔다. 기한이 주말·공휴일이면 '권장처리일'(직전 영업일)을 함께 준다. base_date는 반드시 사용자 입력값을 쓴다."""
     return r.deadlines(base_date, separation_date, payment_date, first_regional_due)
 
 
@@ -107,10 +107,22 @@ def pension_income_check(annual_gross_salary: int, months_worked: int, business_
 @mcp.tool(annotations=PURE)
 @safe
 def unemployment_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
-                         insured_years: float | None = None, disabled: bool = False) -> dict:
+                         insured_years: float | None = None, disabled: bool = False,
+                         separation_date: str | None = None) -> dict:
     """구직급여: 1일 지급액(이직 전 1일 평균임금×60%, 상한 68,100원·하한 66,048원)과
-    소정급여일수(이직일 나이 50세 이상/장애인 여부 × 피보험기간, 120~270일)."""
-    return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled)
+    소정급여일수(이직일 나이 50세 이상/장애인 여부 × 피보험기간, 120~270일).
+    이직일(separation_date)을 주면 그해 기준값을 쓴다(2027.1.1 이후 이직은 하한 68,480원)."""
+    return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled, separation_date)
+
+
+@mcp.tool(annotations=PURE)
+@safe
+def rules_check(base_date: str, event_dates: list[str] | None = None) -> dict:
+    """법·고시 변경 점검. 기준일과 사건 날짜(퇴직일·이직일·퇴직금 지급일 등)를 넣으면 이 도구가 쓰는
+    기준값(최저임금 연동 구직급여 하한·상한, 건강·장기요양 보험료율, 국민연금 A값, 퇴직소득 공제표, 연금수령 세율, 공휴일 표)마다
+    적용기간과 상태(적용 중/다음 값 공표됨/개정 예정/갱신 확인 필요)와 공식 출처를 돌려준다.
+    계산 결과를 내기 전에 한 번 호출해, flagged 항목이 답에 쓰인 값과 관련되면 그 줄에 알린다."""
+    return r.rules_check(base_date, event_dates)
 
 
 # 목록 항목은 속성을 명시해야 한다. 속성 없는 object 스키마는 Builder 호출 계층에서 {}로 비워진다.
