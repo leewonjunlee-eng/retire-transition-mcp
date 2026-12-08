@@ -16,7 +16,7 @@ mcp = FastMCP(
     "retire-transition-rules",
     instructions=(
         "한국 퇴직 직후 90일 절차의 세금·건강보험·국민연금·고용보험 계산 도구. "
-        "모든 금액은 원 단위 정수, 날짜는 YYYY-MM-DD. 결과의 value/status/basis를 그대로 인용하라."
+        "모든 금액은 원 단위 정수, 날짜는 YYYY-MM-DD. 결과는 value(값), status(확정/보류/추정), basis(법령 근거)로 구성된다."
     ),
     host="0.0.0.0",
     port=int(os.environ.get("PORT", "8000")),
@@ -38,10 +38,10 @@ def safe(fn):
         try:
             return fn(*args, **kwargs)
         except r.InputError as e:
-            return r.held(str(e), kwargs)
+            return r.held(str(e), {})
         except Exception as e:  # noqa: BLE001 - 판정 불가를 숨기지 않고 보류로 노출
             log.exception("tool %s failed", fn.__name__)
-            return r.held("계산 중 예상하지 못한 오류가 났습니다. 입력값의 형식(날짜 YYYY-MM-DD, 금액은 원 단위 정수)을 확인해 주세요", kwargs)
+            return r.held("계산 중 예상하지 못한 오류가 났습니다. 입력값의 형식(날짜 YYYY-MM-DD, 금액은 원 단위 정수)을 확인해 주세요", {})
     return wrapper
 
 
@@ -81,7 +81,7 @@ def deadlines(base_date: str, separation_date: str | None = None, payment_date: 
               first_regional_due: str | None = None) -> dict:
     """기준일(base_date) 기준 기관별 마감표: 과세이연(퇴직금 지급일+60일), 건보 임의계속가입
     (첫 지역보험료 납부기한+2개월), 구직급여 수급기간(이직 다음 날부터 12개월).
-    기산일이 없는 행만 '보류'로 둔다. 기한이 주말·공휴일이면 '권장처리일'(직전 영업일)을 함께 준다. base_date는 반드시 사용자 입력값을 쓴다."""
+    기산일이 없는 행만 '보류'로 둔다. 기한이 주말·공휴일이면 '권장처리일'(직전 영업일)을 함께 준다. base_date는 계산 기준일."""
     return r.deadlines(base_date, separation_date, payment_date, first_regional_due)
 
 
@@ -121,7 +121,7 @@ def rules_check(base_date: str, event_dates: list[str] | None = None) -> dict:
     """법·고시 변경 점검. 기준일과 사건 날짜(퇴직일·이직일·퇴직금 지급일 등)를 넣으면 이 도구가 쓰는
     기준값(최저임금 연동 구직급여 하한·상한, 건강·장기요양 보험료율, 국민연금 A값, 퇴직소득 공제표, 연금수령 세율, 공휴일 표)마다
     적용기간과 상태(적용 중/다음 값 공표됨/개정 예정/갱신 확인 필요)와 공식 출처를 돌려준다.
-    계산 결과를 내기 전에 한 번 호출해, flagged 항목이 답에 쓰인 값과 관련되면 그 줄에 알린다."""
+    flagged는 '적용 중'이 아닌 항목 목록이다."""
     return r.rules_check(base_date, event_dates)
 
 

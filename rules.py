@@ -9,6 +9,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 import calendar
+import re
 import json
 from datetime import date, timedelta
 
@@ -45,15 +46,37 @@ class InputError(ValueError):
     """사용자 입력이 잘못됐을 때. 도구는 이를 '보류'로 돌려준다."""
 
 
+# 사용자·모델이 준 글자는 결과에 되돌려 줄 때 정제한다(지시문·역할 표기가 도구 결과로 섞여 들어가지 않게).
+_SUSPECT = re.compile(r"(?i)system|assistant|user\s*:|ignore|instruction|prompt|지시|무시|역할|명령|<|>|\[|\]|\{|\}|`")
+_ALLOWED = re.compile(r"[^0-9A-Za-z가-힣ㄱ-ㅎ .,:/()%·~_\-]")
+
+
+def clean_text(v, limit: int = 40):
+    """자유 텍스트를 짧은 항목명으로만 돌려준다. 지시처럼 보이면 '(입력 항목)'으로 바꾼다."""
+    if not isinstance(v, str):
+        return v
+    if _SUSPECT.search(v):
+        return "(입력 항목)"
+    return _ALLOWED.sub("", v)[:limit]
+
+
+def clean(obj):
+    if isinstance(obj, dict):
+        return {clean_text(k): clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [clean(v) for v in obj]
+    return clean_text(obj)
+
+
 def _out(value, status, basis_keys, inputs, **extra) -> dict:
     d = {"value": value, "status": status, "basis": [BASIS[k] for k in basis_keys],
-         "inputs_used": inputs, "rules_version": RULES_VERSION}
+         "inputs_used": clean(inputs), "rules_version": RULES_VERSION}
     d.update(extra)
     return d
 
 
 def held(reason: str, inputs: dict | None = None) -> dict:
-    return {"value": None, "status": "보류", "reason": reason, "inputs_used": inputs or {},
+    return {"value": None, "status": "보류", "reason": reason, "inputs_used": clean(inputs or {}),
             "rules_version": RULES_VERSION}
 
 
@@ -61,9 +84,12 @@ def parse_date(s: str | None, label: str) -> date | None:
     if s in (None, ""):
         return None
     try:
-        return date.fromisoformat(str(s).strip()[:10])
+        text = str(s).strip()
+        if len(text) > 10:
+            raise ValueError("extra text")
+        return date.fromisoformat(text)
     except ValueError as e:
-        raise InputError(f"{label} 날짜 형식이 잘못됐습니다(YYYY-MM-DD): {s}") from e
+        raise InputError(f"{label} 날짜 형식이 잘못됐습니다(YYYY-MM-DD)") from e
 
 
 def positive(v, label: str, allow_zero: bool = False) -> int:
@@ -73,9 +99,9 @@ def positive(v, label: str, allow_zero: bool = False) -> int:
             v = v.replace(",", "").replace("원", "").strip()
         n = int(float(v)) if isinstance(v, (str, float)) else int(v)
     except (TypeError, ValueError) as e:
-        raise InputError(f"{label}은(는) 정수여야 합니다: {v}") from e
+        raise InputError(f"{label}은(는) 정수여야 합니다") from e
     if n < 0 or (n == 0 and not allow_zero):
-        raise InputError(f"{label}은(는) {'0 이상' if allow_zero else '1 이상'}이어야 합니다: {v}")
+        raise InputError(f"{label}은(는) {'0 이상' if allow_zero else '1 이상'}이어야 합니다")
     return n
 
 
@@ -446,7 +472,7 @@ def records(v, label: str) -> list[dict]:
                     if n in item:
                         norm[key] = item[n]
                         break
-        out.append(norm)
+        out.append({k: clean_text(v, 200) for k, v in norm.items()})
     return out
 
 
@@ -455,7 +481,7 @@ def cashflow_month(month: str, expenses, incomes) -> dict:
     month = str(month).strip()[:7]
     expenses, incomes = records(expenses, "지출"), records(incomes, "수입")
     if len(month) != 7 or month[4] != "-":
-        raise InputError(f"월 형식이 잘못됐습니다(YYYY-MM): {month}")
+        raise InputError("월 형식이 잘못됐습니다(YYYY-MM)")
     included, excluded = [], []
     for inc in incomes:
         d = str(inc.get("date") or "")
