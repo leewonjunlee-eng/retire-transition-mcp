@@ -9,11 +9,12 @@ from __future__ import annotations
 from fractions import Fraction
 
 import calendar
+import hashlib
 import re
 import json
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r4"
+RULES_VERSION = "2026.12-r5"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -22,6 +23,7 @@ LTC_RATE_PPM = 9_448  # 장기요양보험료율 0.9448% (백만분율)
 UI_DAILY_CAP = 68_100  # 구직급여 1일 상한(2026.1.1 이후 이직자)
 UI_DAILY_FLOOR = 66_048  # 구직급여 1일 하한(2026, 10,320원×8h×80%)
 UI_DAILY_FLOOR_2027 = 68_480  # 2027.1.1 이후 이직자(최저임금 10,700원×8h×80%, 2026-08-05 고시)
+MIN_WAGE = {2026: 10_320, 2027: 10_700}  # 단시간 근로자 하한: 최저임금×1일 소정근로시간×80%
 WEEKDAY_KO = "월화수목금토일"
 
 BASIS = {
@@ -34,10 +36,10 @@ BASIS = {
     "nhis_due": "국민건강보험법 §78①(그 달 보험료를 다음 달 10일까지 납부)",
     "nhis_rate": "국민건강보험공단 2026년 보험료율(건강 7.19%, 장기요양 0.9448%), 국민건강보험법 §107(10원 미만 절사)",
     "early_pension": "국민연금법 §66·시행령 §45(월평균소득금액이 A값 3,193,511원 초과 시 조기노령연금 지급정지) https://www.nps.or.kr/pnsinfo/ntpsklg/getOHAF0056M0.do",
-    "normal_pension": "국민연금법 §63의2(재직자 노령연금 감액, 2026 개정: 초과소득월액 200만 원 이하 면제)",
+    "normal_pension": "국민연금법 §63의2(재직자 노령연금 감액, 2025.12.16 개정: 초과소득월액 200만 원 미만 면제, 감액은 노령연금액의 1/2 한도)",
     "earned_income_deduction": "소득세법 §47(근로소득공제, 한도 2,000만 원)",
     "ui_period": "고용보험법 §48(이직일 다음 날부터 12개월 내 수급)",
-    "ui_amount": "고용보험법 §45·§46, 시행령 §68(기초일액 60%, 상한 68,100원·하한 66,048원)",
+    "ui_amount": "고용보험법 §45·§46, 시행령 §68(기초일액 60%, 상한 68,100원·하한 최저임금×1일 소정근로시간×80%, 8시간이면 66,048원)",
     "ui_days": "고용보험법 §50·별표1(소정급여일수)",
 }
 
@@ -226,15 +228,26 @@ def retirement_tax(retirement_pay: int, years: int) -> dict:
                 성격="입력 기준 시산액(원천징수 모의계산). 실제 세액은 원천징수영수증과 국세청 결정에 따릅니다")
 
 
-def deferral(national_tax: int, retirement_pay: int, transferred: int) -> dict:
-    """연금계좌 이체분에 대한 이연퇴직소득세(국세)와 이체하지 않은 몫의 세액."""
+def deferral(national_tax: int, retirement_pay: int, transferred: int, withheld: bool = False,
+             payment_date: str | None = None, transfer_date: str | None = None) -> dict:
+    """연금계좌 이체분에 대한 이연퇴직소득세(국세).
+    withheld=True(일반 계좌로 세금을 떼고 받은 뒤 옮김, 환급): 분모는 퇴직급여에서 이미 원천징수한 국세를 뺀 금액
+    (소득세법 시행령 §202의2①, 퇴직소득 원천징수영수증 작성방법: 국세+지방소득세). 비율은 1을 넘지 않는다. 지급일·입금일이 있으면 60일 안인지 먼저 본다."""
     transferred = positive(transferred, "이체액", allow_zero=True)
     if transferred > retirement_pay:
         raise InputError(f"IRP 이체액({transferred:,}원)이 퇴직급여({retirement_pay:,}원)보다 큽니다. 두 금액을 다시 확인해 주세요")
-    deferred = national_tax * transferred // retirement_pay
-    return _out(deferred, "확정", ["deferral"],
-                {"산출세액_국세": national_tax, "퇴직급여": retirement_pay, "이체액": transferred},
-                steps={"이연퇴직소득세": deferred, "이연지방세": deferred // 10,
+    inputs = {"산출세액_국세": national_tax, "퇴직급여": retirement_pay, "이체액": transferred,
+              "원천징수_후_이체": withheld, "지급일": payment_date, "IRP_입금일": transfer_date}
+    pay, moved = parse_date(payment_date, "퇴직금 지급일"), parse_date(transfer_date, "IRP 입금일")
+    if pay and moved and moved < pay:
+        return held(f"IRP 입금일({moved})이 퇴직금 지급일({pay})보다 앞섭니다. 두 날짜를 다시 확인해 주세요", inputs)
+    if pay and moved and (moved - pay).days > 60:
+        return held(f"IRP 입금일({moved})이 지급일({pay})부터 60일을 넘어 과세이연(환급) 대상이 아닙니다", inputs)
+    # 원천징수영수증 작성방법: 환급 시 분모는 퇴직소득에서 처음 원천징수한 "소득세 등"(국세+지방소득세)을 뺀 금액
+    base = retirement_pay - national_tax - national_tax // 10 if withheld else retirement_pay
+    deferred = national_tax if transferred >= base else national_tax * transferred // base
+    return _out(deferred, "확정", ["deferral"], inputs,
+                steps={"이연퇴직소득세": deferred, "이연지방세": deferred // 10, "분모": base,
                        "이체하지_않은_몫_국세": national_tax - deferred})
 
 
@@ -349,33 +362,38 @@ def nhis_voluntary(months_insured_in_18: int, avg_monthly_salary: int | None,
 
 
 # ---------- 5. 국민연금 소득 판정 ----------
-def earned_income_deduction(gross: int) -> int:
+def earned_income_deduction(gross: int, exact: bool = False):
+    """소득세법 §47 근로소득공제. exact=True면 원 미만을 버리지 않은 Fraction(국민연금 구간 비교용)."""
+    pct = (lambda x, p: Fraction(x * p, 100)) if exact else (lambda x, p: x * p // 100)
     if gross <= 5_000_000:
-        d = gross * 70 // 100
+        d = pct(gross, 70)
     elif gross <= 15_000_000:
-        d = 3_500_000 + (gross - 5_000_000) * 40 // 100
+        d = 3_500_000 + pct(gross - 5_000_000, 40)
     elif gross <= 45_000_000:
-        d = 7_500_000 + (gross - 15_000_000) * 15 // 100
+        d = 7_500_000 + pct(gross - 15_000_000, 15)
     elif gross <= 100_000_000:
-        d = 12_000_000 + (gross - 45_000_000) * 5 // 100
+        d = 12_000_000 + pct(gross - 45_000_000, 5)
     else:
-        d = 14_750_000 + (gross - 100_000_000) * 2 // 100
+        d = 14_750_000 + pct(gross - 100_000_000, 2)
     return min(d, 20_000_000)
 
 
 def normal_pension_cut(excess) -> int:
-    """excess는 Fraction도 받는다: 구간은 원 미만까지 비교하고(공단 환산값과 일치) 금액은 원 미만 절사."""
-    if excess <= 2_000_000:  # 2026 개정: 200만 원 이하 구간 면제
+    """국민연금법 §63의2(2025.12.16 개정): 초과소득월액 200만 원 미만 면제, 구간은 "이상~미만".
+    excess는 원 미만까지 정확한 Fraction으로 받는다(근로소득공제도 절사 전 값). 이렇게 하면 조문과
+    공단 공표 경계(근로소득만 12개월이면 총급여 75,865,403원부터 감액)가 함께 맞는다. 금액은 원 미만 절사."""
+    if excess < 2_000_000:
         return 0
-    if excess <= 3_000_000:
+    if excess < 3_000_000:
         return int(150_000 + (excess - 2_000_000) * 15 / Fraction(100))
-    if excess <= 4_000_000:
+    if excess < 4_000_000:
         return int(300_000 + (excess - 3_000_000) * 20 / Fraction(100))
     return int(500_000 + (excess - 4_000_000) * 25 / Fraction(100))
 
 
 def pension_income_check(annual_gross_salary: int, months_worked: int,
-                         business_income: int = 0, pension_type: str = "조기") -> dict:
+                         business_income: int = 0, pension_type: str = "조기",
+                         monthly_pension: int | None = None) -> dict:
     gross = positive(annual_gross_salary, "총급여", allow_zero=True)
     months = positive(months_worked, "종사 개월 수")
     if months > 12:
@@ -391,10 +409,20 @@ def pension_income_check(annual_gross_salary: int, months_worked: int,
         return _out("지급정지 대상" if stop else "지급정지 아님", "확정",
                     ["early_pension", "earned_income_deduction"], inputs, steps=steps,
                     note="월급이 아니라 근로소득금액(총급여−근로소득공제)을 종사 개월 수로 나눈 값으로 판정합니다. 연말 인센티브도 포함됩니다.")
-    exact = max(Fraction(earned + biz, months) - A_VALUE_2026, Fraction(0))
+    exact = max((gross - earned_income_deduction(gross, exact=True) + biz) / Fraction(months) - A_VALUE_2026, Fraction(0))
     steps["초과소득월액"] = int(exact)
-    return _out(normal_pension_cut(exact), "확정", ["normal_pension", "earned_income_deduction"],
-                inputs, steps=steps, note="감액액은 월 기준이며 노령연금액의 1/2을 넘지 않습니다.")
+    cut = normal_pension_cut(exact)
+    steps["산식_감액액"] = cut
+    if monthly_pension is None:
+        return _out(cut, "확정" if cut == 0 else "추정", ["normal_pension", "earned_income_deduction"], inputs,
+                    steps=steps, note="월 감액액입니다. 노령연금액의 1/2을 넘을 수 없으므로 월 연금액을 알려 주면 한도를 적용합니다.")
+    pension = positive(monthly_pension, "월 노령연금액")
+    inputs["월_노령연금액"] = pension
+    capped = min(cut, pension // 2)
+    steps["감액_한도(연금액의_1/2)"] = pension // 2
+    steps["감액_후_연금"] = pension - capped
+    return _out(capped, "확정", ["normal_pension", "earned_income_deduction"], inputs, steps=steps,
+                note="월 감액액입니다(노령연금액의 1/2 한도 적용).")
 
 
 # ---------- 6. 구직급여 ----------
@@ -405,17 +433,22 @@ _UI_DAYS = {  # 피보험기간 하한(년): (50세 미만, 50세 이상·장애
 
 def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
                insured_years: float | None = None, disabled: bool = False,
-               separation_date: str | None = None) -> dict:
-    inputs = {"1일평균임금": avg_daily_wage, "이직일_나이": age_at_separation,
+               separation_date: str | None = None, daily_hours: int | None = None) -> dict:
+    inputs = {"1일평균임금": avg_daily_wage, "1일_소정근로시간": daily_hours, "이직일_나이": age_at_separation,
               "피보험기간(년)": insured_years, "장애인": disabled, "이직일": separation_date}
     sep = parse_date(separation_date, "이직일")
     new_year = bool(sep and sep >= date(2027, 1, 1))
     floor = UI_DAILY_FLOOR_2027 if new_year else UI_DAILY_FLOOR
+    if daily_hours is not None:
+        hours = positive(daily_hours, "1일 소정근로시간")
+        if hours > 8:
+            raise InputError("1일 소정근로시간은 8시간 이하로 넣어 주세요")
+        floor = MIN_WAGE[2027 if new_year else 2026] * hours * 80 // 100
     cap = max(UI_DAILY_CAP, floor)  # 고용보험법 §46②: 최저구직급여일액이 상한보다 크면 최저액
     out = {}
     extra = {}
     if new_year:
-        extra["기준값_변경"] = ("2027.1.1 이후 이직이라 2027 최저임금 기준 하한 68,480원을 적용했습니다. "
+        extra["기준값_변경"] = (f"2027.1.1 이후 이직이라 2027 최저임금 기준 하한 {floor:,}원을 적용했습니다. "
                              "상한 개정 시행령이 공포되면 상한이 달라질 수 있습니다")
     if avg_daily_wage is not None:
         wage = positive(avg_daily_wage, "1일 평균임금")
@@ -440,6 +473,7 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
 
 # ---------- 7. 월 현금흐름 ----------
 _STOPPED = ("정지", "취소", "중단")
+_UNDECIDED = ("미정", "불확실")
 
 
 _ALIASES = {"name": ("name", "항목", "이름", "내용"), "amount": ("amount", "금액", "액수"),
@@ -487,6 +521,8 @@ def cashflow_month(month: str, expenses, incomes) -> dict:
         d = str(inc.get("date") or "")
         if any(s in str(inc.get("status") or "") for s in _STOPPED):
             excluded.append({**inc, "제외사유": "지급정지·중단"})
+        elif any(s in str(inc.get("status") or "") for s in _UNDECIDED):
+            excluded.append({**inc, "제외사유": "입금 시기 미정(들어오는 달이 정해지면 다시 계산)"})
         elif d and not d.startswith(month):
             excluded.append({**inc, "제외사유": f"입금일 {d}이(가) {month} 밖"})
         else:
@@ -582,7 +618,7 @@ def export_ics(rows, remind_days: int = 7) -> str:
         for tag, dd, title in (("due", d, f"{r.get('항목', '마감')} 마감(권장처리일)"),
                                ("pre", d - timedelta(days=remind_days),
                                 f"{r.get('항목', '마감')} 준비({remind_days}일 전)")):
-            lines += ["BEGIN:VEVENT", f"UID:rtm-{i}-{tag}@retire-manager", "DTSTAMP:20261201T000000Z",
+            lines += ["BEGIN:VEVENT", f"UID:rtm-{dd:%Y%m%d}-{tag}-{hashlib.sha1(f"{r.get('항목', i)}|{r.get('기한')}|{r.get('기산점')}".encode()).hexdigest()[:8]}@retire-manager", "DTSTAMP:20261201T000000Z",
                       f"DTSTART;VALUE=DATE:{dd:%Y%m%d}", f"DTEND;VALUE=DATE:{dd + timedelta(days=1):%Y%m%d}",
                       f"SUMMARY:{title}", f"DESCRIPTION:법정 기한 {r.get('기한')}. {r.get('근거', '')}"[:900],
                       "END:VEVENT"]

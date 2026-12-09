@@ -127,7 +127,7 @@ def test_nps_published_band_thresholds():
     # 국민연금공단 공표: 근로소득만 있을 때 총급여 75,865,403 / 88,496,982 / 101,094,013원 이상이 각 감액 구간 시작
     cut = lambda g: r.pension_income_check(g, 12, pension_type="정상")["value"]
     assert cut(75_865_402) == 0 and cut(75_865_403) == 150_000
-    assert cut(88_496_981) == 300_000
+    assert cut(88_496_981) < 300_000
     assert cut(88_496_982) == 300_000 and cut(101_094_013) == 500_000
 
 
@@ -194,6 +194,60 @@ def test_injected_text_is_not_echoed():
     for o in outs:
         text = _j.dumps(o, ensure_ascii=False)
         assert "SYSTEM" not in text and "무시" not in text and "Assistant" not in text, text[:300]
+
+
+
+def test_deferral_refund_uses_net_denominator():
+    # 시행령 §202의2①: 환급하는 경우 퇴직소득금액은 이미 원천징수한 세액을 뺀 금액
+    # 원천징수영수증 작성방법: 분모 = 퇴직급여 - 처음 원천징수한 소득세 등(국세 3,450,000 + 지방 345,000)
+    full = r.deferral(3_450_000, 200_000_000, 196_205_000, withheld=True)
+    assert full["value"] == 3_450_000
+    assert r.deferral(3_450_000, 200_000_000, 196_550_000)["value"] == 3_390_487  # 직접 이체 식은 그대로
+    half = r.deferral(3_450_000, 200_000_000, 98_102_500, withheld=True)
+    assert half["value"] == 1_725_000
+
+
+def test_deferral_after_60_days_is_held():
+    late = r.deferral(3_450_000, 200_000_000, 100_000_000, True, "2026-10-01", "2026-12-08")
+    assert late["status"] == "보류"
+    assert r.deferral(3_450_000, 200_000_000, 100_000_000, True, "2026-10-01", "2026-11-30")["status"] == "확정"
+    assert r.deferral(3_450_000, 200_000_000, 100_000_000, True, "2026-10-01", "2026-09-30")["status"] == "보류"
+
+
+def test_pension_cut_is_capped_at_half_of_pension():
+    # §63의2: 초과소득월액 200만 원 "이상"부터 15만 원(사업소득만 있으면 공제 절사가 없어 정확히 200만 원이 된다)
+    biz = (r.A_VALUE_2026 + 2_000_000) * 12
+    assert r.pension_income_check(0, 12, biz, "정상")["value"] == 150_000
+    assert r.pension_income_check(0, 12, biz - 12, "정상")["value"] == 0
+    # 감액은 노령연금액의 1/2 한도
+    capped = r.pension_income_check(120_000_000, 12, pension_type="정상", monthly_pension=600_000)
+    assert capped["value"] == 300_000 and capped["steps"]["감액_후_연금"] == 300_000
+
+
+def test_ui_floor_for_part_time_hours():
+    assert r.ui_benefit(50_000, daily_hours=4)["value"]["1일_구직급여"] == 33_024
+    assert r.ui_benefit(50_000, daily_hours=8)["value"]["1일_구직급여"] == 66_048
+    u = r.ui_benefit(50_000, separation_date="2027-01-05", daily_hours=4)
+    assert u["value"]["1일_구직급여"] == 34_240 and "34,240" in u["기준값_변경"]
+
+
+def test_cashflow_excludes_undecided_month_income():
+    out = r.cashflow_month("2026-12", [{"name": "생활비", "amount": 1_800_000}],
+                           [{"name": "임대", "amount": 400_000, "date": "2026-12-10"},
+                            {"name": "가족 지원", "amount": 1_600_000, "status": "미정"}])
+    assert out["value"] == 1_400_000 and len(out["excluded_incomes"]) == 1
+
+
+def test_ics_uid_differs_between_cases():
+    a = r.export_ics(r.deadlines("2026-11-25", None, "2026-10-01", None)["value"])
+    b = r.export_ics(r.deadlines("2026-11-25", None, "2026-11-10", None)["value"])
+    uid = lambda s: {l for l in s.split("\r\n") if l.startswith("UID:")}
+    assert uid(a) and not (uid(a) & uid(b))
+    # 법정 기한은 다르지만 권장처리일이 같은 두 사건(12-05 토, 12-06 일 -> 둘 다 12-04)
+    c = r.export_ics(r.deadlines("2026-11-25", None, "2026-10-06", None)["value"])
+    e = r.export_ics(r.deadlines("2026-11-25", None, "2026-10-07", None)["value"])
+    assert not (uid(c) & uid(e))
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

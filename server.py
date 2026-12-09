@@ -49,9 +49,12 @@ def safe(fn):
 @safe
 def retirement_tax(retirement_pay: int, service_years: int | None = None,
                    hire_date: str | None = None, retire_date: str | None = None,
-                   excluded_months: int = 0, irp_transfer: int = 0) -> dict:
+                   excluded_months: int = 0, irp_transfer: int = 0, withheld_before_transfer: bool = False,
+                   payment_date: str | None = None, transfer_date: str | None = None) -> dict:
     """퇴직소득세(일시금)를 단계별로 계산한다. 근속연수 또는 입사일·퇴사일 중 하나가 필요.
-    irp_transfer(연금계좌 이체액)를 주면 과세이연되는 세액도 함께 계산한다."""
+    irp_transfer(연금계좌 이체액)를 주면 과세이연되는 세액도 함께 계산한다.
+    withheld_before_transfer=True는 세금을 떼고 일반 계좌로 받은 뒤 IRP로 옮긴 경우(환급, 분모=퇴직급여-원천징수 국세).
+    payment_date(퇴직금 지급일)·transfer_date(IRP 입금일)를 주면 60일 안인지 확인한다."""
     if service_years is None:
         if not (hire_date and retire_date):
             return {"status": "보류", "reason": "근속연수 또는 입사일·퇴사일이 필요합니다",
@@ -60,7 +63,8 @@ def retirement_tax(retirement_pay: int, service_years: int | None = None,
                                         r.parse_date(retire_date, "퇴사일"), excluded_months)
     out = r.retirement_tax(retirement_pay, service_years)
     if irp_transfer:
-        out["deferral"] = r.deferral(out["steps"]["산출세액_국세"], retirement_pay, irp_transfer)
+        out["deferral"] = r.deferral(out["steps"]["산출세액_국세"], retirement_pay, irp_transfer,
+                                     withheld_before_transfer, payment_date, transfer_date)
     return out
 
 
@@ -98,21 +102,23 @@ def nhis_compare(months_insured_in_18: int, regional_premium: int | None = None,
 @mcp.tool(annotations=PURE)
 @safe
 def pension_income_check(annual_gross_salary: int, months_worked: int, business_income: int = 0,
-                         pension_type: str = "조기") -> dict:
+                         pension_type: str = "조기", monthly_pension: int | None = None) -> dict:
     """재취업 소득이 국민연금에 주는 영향. pension_type='조기'면 월평균소득금액이 A값(3,193,511원)을
-    넘을 때 지급정지, '정상'이면 재직자 감액액(월)을 계산한다. 월급이 아니라 근로소득금액 기준."""
-    return r.pension_income_check(annual_gross_salary, months_worked, business_income, pension_type)
+    넘을 때 지급정지, '정상'이면 재직자 감액액(월)을 계산한다. 월급이 아니라 근로소득금액 기준.
+    monthly_pension(월 노령연금액)을 주면 감액을 연금액의 1/2 한도로 자른다."""
+    return r.pension_income_check(annual_gross_salary, months_worked, business_income, pension_type, monthly_pension)
 
 
 @mcp.tool(annotations=PURE)
 @safe
 def unemployment_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
                          insured_years: float | None = None, disabled: bool = False,
-                         separation_date: str | None = None) -> dict:
+                         separation_date: str | None = None, daily_hours: int | None = None) -> dict:
     """구직급여: 1일 지급액(이직 전 1일 평균임금×60%, 상한 68,100원·하한 66,048원)과
     소정급여일수(이직일 나이 50세 이상/장애인 여부 × 피보험기간, 120~270일).
-    이직일(separation_date)을 주면 그해 기준값을 쓴다(2027.1.1 이후 이직은 하한 68,480원)."""
-    return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled, separation_date)
+    이직일(separation_date)을 주면 그해 기준값을 쓴다(2027.1.1 이후 이직은 하한 68,480원).
+    daily_hours(이직 전 1일 소정근로시간, 8 미만 단시간)를 주면 하한을 최저임금×시간×80%로 계산한다."""
+    return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled, separation_date, daily_hours)
 
 
 @mcp.tool(annotations=PURE)
@@ -150,7 +156,7 @@ class DeadlineRow(TypedDict, total=False):
 def cashflow_month(month: str, expenses: list[Expense], incomes: list[Income]) -> dict:
     """월별 생활비 부족액(+) 또는 여유액(-). month='YYYY-MM'.
     expenses: [{name, amount}], incomes: [{name, amount, date(YYYY-MM-DD), status}].
-    status가 '정지'면 제외하고, 입금일이 그 달 밖이면 제외한다."""
+    status가 '정지'면 제외하고, '미정'(들어오는 달을 모름)도 제외하며, 입금일이 그 달 밖이면 제외한다."""
     return r.cashflow_month(month, expenses, incomes)
 
 
