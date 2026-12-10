@@ -14,7 +14,7 @@ import re
 import json
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r6"
+RULES_VERSION = "2026.12-r7"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -675,12 +675,17 @@ def severance_pay(hire_date: str, last_work_date: str, wages_3m: int, annual_bon
               "excluded_period": excluded_period}
     days_served = (leave - hire).days
     due = leave + timedelta(days=14)
-    extra = {"퇴직일": leave.isoformat(), "재직일수": days_served,
-             "지급기한": f"{due.isoformat()}({weekday_ko(due)}) — 당사자 합의로 연장 가능"}
+    while due.year in HOLIDAY_YEARS and is_off(due):  # 민법 §161: 말일이 토·공휴일이면 다음 날 만료
+        due += timedelta(days=1)
+    due_text = f"{due.isoformat()}({day_label(due)}) — 특별한 사정이 있으면 당사자 합의로 연장 가능"
+    if due.year not in HOLIDAY_YEARS:
+        due_text += " · 공휴일 표 밖이라 말일 이월은 확인 필요"
+    extra = {"퇴직일": leave.isoformat(), "재직일수": days_served}
     plan = clean_text(plan or "퇴직금", 10) or "퇴직금"
     if "DC" in plan.upper() or "확정기여" in plan:
         return _out(None, "해당 없음", ["severance"], inputs,
-                    reason="DC형은 회사가 넣은 적립금과 운용수익이 퇴직급여입니다. 금액은 퇴직연금사업자 계좌에서 확인합니다", **extra)
+                    reason="DC형은 회사가 넣은 적립금과 운용수익이 퇴직급여입니다. 금액은 퇴직연금사업자 계좌에서 확인합니다",
+                    DC_미납부담금_납입기한=due_text, **extra)
     if weekly_hours not in (None, "") and number(weekly_hours, "1주 소정근로시간") < 15:
         return _out(0, "해당 없음", ["severance"], inputs,
                     reason="4주 평균 1주 소정근로시간이 15시간 미만이면 지급 의무가 없습니다", **extra)
@@ -709,7 +714,8 @@ def severance_pay(hire_date: str, last_work_date: str, wages_3m: int, annual_bon
     if not ordinary_known:
         note += ". 1일 통상임금을 넣지 않아 통상임금 하한은 확인하지 않았습니다"
     note += ". 퇴직으로 새로 생긴 미사용 연차수당은 annual_leave_pay에 넣지 않습니다"
-    return _out(pay, "확인 필요" if db else "추정", ["severance"], inputs, steps=steps, note=note, **extra)
+    return _out(pay, "확인 필요" if db else "추정", ["severance"], inputs, steps=steps, note=note,
+                지급기한=due_text, **extra)
 
 
 # ---------- 11. 국민연금 받는 시기 비교 ----------
@@ -751,7 +757,7 @@ def pension_timing(normal_monthly: int, shift_months, birth_year: int | None = N
         be = na + after
         extra["개시_나이"] = {"정상": f"만 {na // 12}세", label: f"만 {start // 12}세" + (f" {start % 12}개월" if start % 12 else "")}
         extra["손익분기_나이"] = f"만 {be // 12}세 {be % 12}개월"
-    extra["주의"] = ("물가 연동·세금·건강보험료는 반영하지 않은 명목 비교입니다. "
-                   + ("조기노령연금은 감액률이 평생 유지되고, A값을 넘는 소득이 생기면 지급이 정지됩니다." if early else
+    extra["주의"] = ("부양가족연금액을 뺀 기본 노령연금 월액을 고정해 비교했고, 물가 연동·세금·건강보험료는 반영하지 않았습니다. "
+                   + ("조기노령연금은 감액률이 평생 유지되고, 정상 지급개시연령 전에 월평균소득금액이 A값을 넘으면 지급이 정지됩니다(시행령 §45)." if early else
                       "전액 연기 기준이며(일부 연기는 계산하지 않음), 부양가족연금액·지급정지 기간은 가산되지 않고, 연금이 늘면 건강보험 피부양자 소득요건에 걸릴 수 있습니다."))
     return _out(adj, "추정", ["pension_timing"], inputs, **extra)

@@ -138,7 +138,7 @@ def severance_pay(hire_date: str, last_work_date: str, wages_3m: int, annual_bon
                   weekly_hours: float | None = None, plan: str = "퇴직금",
                   excluded_period: bool = False) -> dict:
     """법정 퇴직금 추정. 퇴직금 액수를 모를 때 쓴다.
-    hire_date 입사일, last_work_date 근로관계 마지막 날(퇴직일은 그 다음 날), wages_3m 퇴직 전 3개월 임금총액(세전, 상여·연차수당 제외),
+    hire_date 입사일, last_work_date 근로관계 마지막 날(퇴직일은 그 다음 날), wages_3m 퇴직 전 3개월 임금총액(세전, 따로 넣을 상여·연차수당은 빼고),
     annual_bonus 직전 1년 상여금 총액, annual_leave_pay 직전 1년 연차수당(둘 다 3/12만 더함),
     ordinary_daily_wage 1일 통상임금(평균임금보다 크면 대체), weekly_hours 1주 소정근로시간,
     plan '퇴직금'·'DB'·'DC'. excluded_period=True(퇴직 전 3개월에 육아휴직·출산휴가·휴업 등)면 보류. 1년 미만·주 15시간 미만·DC형은 '해당 없음'. 결과 value를 retirement_tax의 retirement_pay로 넘길 수 있다."""
@@ -149,7 +149,7 @@ def severance_pay(hire_date: str, last_work_date: str, wages_3m: int, annual_bon
 @mcp.tool(annotations=PURE)
 @safe
 def pension_timing(normal_monthly: int, shift_months: int, birth_year: int | None = None) -> dict:
-    """국민연금 받는 시기 비교. normal_monthly 정상 노령연금 예상 월액(공단 예상연금액),
+    """국민연금 받는 시기 비교. normal_monthly 정상 노령연금 예상 월액(부양가족연금액을 뺀 기본 노령연금액),
     shift_months 앞당김은 음수(-1~-60, 조기노령연금 1개월당 0.5% 감액), 늦춤은 양수(1~60, 전액 연기 1개월당 0.6% 가산).
     조정 월액과, 정상 개시월부터 센 누적 수령액 역전 시점(손익분기)을 돌려준다. birth_year를 주면 개시 나이와 손익분기 나이도 준다."""
     return r.pension_timing(normal_monthly, shift_months, birth_year)

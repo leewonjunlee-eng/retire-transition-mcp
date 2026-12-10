@@ -285,6 +285,11 @@ def test_severance_pay():
     assert out["steps"]["1일_평균임금"] == 231_521 and out["재직일수"] == 10_957
     assert out["value"] == 208_502_769 and out["status"] == "추정"
     assert out["지급기한"].startswith("2026-10-15")
+    # 2026-12-16 마지막 근무 → 퇴직일 12-17 + 14일 = 12-31(목) / 12-19 마지막 근무 → 2027-01-03(일) → 01-04(월)
+    assert r.severance_pay("2020-01-01", "2026-12-16", 9_000_000)["지급기한"].startswith("2026-12-31")
+    assert r.severance_pay("2020-01-01", "2026-12-19", 9_000_000)["지급기한"].startswith("2027-01-04")
+    assert "지급기한" not in r.severance_pay("2026-01-01", "2026-10-30", 6_000_000)
+    assert "DC_미납부담금_납입기한" in r.severance_pay("2020-01-01", "2026-09-30", 9_000_000, plan="DC")
     assert r.severance_pay("2026-01-01", "2026-10-30", 6_000_000)["status"] == "해당 없음"
     assert r.severance_pay("2024-01-01", "2024-12-30", 9_000_000)["status"] == "해당 없음"  # 365일이어도 달력 1년 미만
     assert r.severance_pay("2024-01-01", "2024-12-31", 9_000_000)["status"] == "추정"
