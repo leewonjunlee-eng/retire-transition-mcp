@@ -14,7 +14,7 @@ import re
 import json
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r5"
+RULES_VERSION = "2026.12-r6"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -41,6 +41,8 @@ BASIS = {
     "ui_period": "고용보험법 §48(이직일 다음 날부터 12개월 내 수급)",
     "ui_amount": "고용보험법 §45·§46, 시행령 §68(기초일액 60%, 상한 68,100원·하한 최저임금×1일 소정근로시간×80%, 8시간이면 66,048원)",
     "ui_days": "고용보험법 §50·별표1(소정급여일수)",
+    "severance": "근로자퇴직급여 보장법 §4①(계속근로 1년 미만·4주 평균 1주 소정근로시간 15시간 미만 제외)·§8①(계속근로 1년에 30일분 이상 평균임금)·§9①(지급사유 발생일부터 14일 이내, 특별한 사정이 있으면 합의로 연장), 근로기준법 §2①6·②(평균임금, 통상임금보다 적으면 통상임금), 시행령 §2(수습·휴업·출산휴가·육아휴직 등 제외기간), 고용노동부 퇴직금 계산기(퇴직일=마지막 근무일 다음 날, 상여금·연차수당 ×3/12) https://www.moel.go.kr/retirementpayCal.do",
+    "pension_timing": "국민연금법 §61②(조기노령연금 요건: 가입 10년 이상·소득 있는 업무 미종사)·§63②(조기 지급률: 5년 앞당김 1천분의 700~1년 1천분의 940, 늦게 청구하면 1개월당 1천분의 5 가산)·§62②(연기: 1개월당 1천분의 6 가산, 최대 5년)·법률 제8541호 부칙 제8조(지급개시연령 1953~56년생 61세 … 1969년생 이후 65세) https://www.law.go.kr/LSW/lsInfoR.do?lsiSeq=291347&efYd=20261020",
 }
 
 
@@ -653,3 +655,103 @@ def export_ics(rows, remind_days: int = 7) -> str:
                       "END:VEVENT"]
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines)
+
+
+# ---------- 10. 법정 퇴직금 ----------
+def severance_pay(hire_date: str, last_work_date: str, wages_3m: int, annual_bonus: int = 0,
+                  annual_leave_pay: int = 0, ordinary_daily_wage: int | None = None,
+                  weekly_hours=None, plan: str = "퇴직금", excluded_period: bool = False) -> dict:
+    """법정 퇴직금 추정. 퇴직일 = 근로관계 마지막 날의 다음 날(지급 사유 발생일)."""
+    hire = parse_date(hire_date, "입사일")
+    last = parse_date(last_work_date, "마지막 근무일")
+    if not (hire and last):
+        raise InputError("입사일과 마지막 근무일이 필요합니다")
+    if last < hire:
+        raise InputError("마지막 근무일이 입사일보다 앞섭니다")
+    leave = last + timedelta(days=1)
+    inputs = {"hire_date": hire_date, "last_work_date": last_work_date, "wages_3m": wages_3m,
+              "annual_bonus": annual_bonus, "annual_leave_pay": annual_leave_pay,
+              "ordinary_daily_wage": ordinary_daily_wage, "weekly_hours": weekly_hours, "plan": plan,
+              "excluded_period": excluded_period}
+    days_served = (leave - hire).days
+    due = leave + timedelta(days=14)
+    extra = {"퇴직일": leave.isoformat(), "재직일수": days_served,
+             "지급기한": f"{due.isoformat()}({weekday_ko(due)}) — 당사자 합의로 연장 가능"}
+    plan = clean_text(plan or "퇴직금", 10) or "퇴직금"
+    if "DC" in plan.upper() or "확정기여" in plan:
+        return _out(None, "해당 없음", ["severance"], inputs,
+                    reason="DC형은 회사가 넣은 적립금과 운용수익이 퇴직급여입니다. 금액은 퇴직연금사업자 계좌에서 확인합니다", **extra)
+    if weekly_hours not in (None, "") and number(weekly_hours, "1주 소정근로시간") < 15:
+        return _out(0, "해당 없음", ["severance"], inputs,
+                    reason="4주 평균 1주 소정근로시간이 15시간 미만이면 지급 의무가 없습니다", **extra)
+    if leave < add_months(hire, 12):
+        return _out(0, "해당 없음", ["severance"], inputs,
+                    reason=f"계속근로 {days_served}일로 1년 미만이라 법정 지급 의무가 없습니다(회사 규정이 더 유리하면 그에 따름)", **extra)
+    if excluded_period:
+        return held("퇴직 전 3개월에 육아휴직·출산휴가·휴업·수습 등 제외기간이 있으면 그 기간과 임금을 빼고 다시 계산해야 합니다. "
+                    "회사 급여 담당자나 고용노동부 1350에 산정기간을 확인해 주세요", inputs)
+    start3 = add_months(leave, -3)
+    days3 = (leave - start3).days
+    total = (Fraction(positive(wages_3m, "3개월 임금총액"))
+             + Fraction(positive(annual_bonus, "연간 상여금", True) * 3, 12)
+             + Fraction(positive(annual_leave_pay, "연차수당", True) * 3, 12))
+    avg, used = total / days3, "평균임금"
+    ordinary_known = ordinary_daily_wage not in (None, 0, "")
+    if ordinary_known and positive(ordinary_daily_wage, "1일 통상임금") > avg:
+        avg, used = Fraction(positive(ordinary_daily_wage, "1일 통상임금")), "통상임금(평균임금보다 커서 대체)"
+    pay = int(avg * 30 * days_served / 365)
+    steps = {"평균임금_산정기간": f"{start3.isoformat()}~{last.isoformat()} ({days3}일)",
+             "3개월_임금총액(가산 포함)": int(total), "1일_평균임금": int(avg), "적용": used,
+             "산식": f"1일 {used.split('(')[0]} × 30일 × 재직 {days_served}일 ÷ 365"}
+    db = "DB" in plan.upper() or "확정급여" in plan
+    note = ("DB형은 법정 하한이 이 수준이며, 실제 급여는 퇴직연금 규약과 지급명세서로 확인합니다" if db else
+            "법정 기준 추정액입니다. 회사 규정이 더 유리하면 그 금액을 받습니다")
+    if not ordinary_known:
+        note += ". 1일 통상임금을 넣지 않아 통상임금 하한은 확인하지 않았습니다"
+    note += ". 퇴직으로 새로 생긴 미사용 연차수당은 annual_leave_pay에 넣지 않습니다"
+    return _out(pay, "확인 필요" if db else "추정", ["severance"], inputs, steps=steps, note=note, **extra)
+
+
+# ---------- 11. 국민연금 받는 시기 비교 ----------
+def _normal_age(birth_year: int) -> int:
+    if birth_year <= 1952:
+        return 60
+    return 61 if birth_year <= 1956 else 62 if birth_year <= 1960 else 63 if birth_year <= 1964 else 64 if birth_year <= 1968 else 65
+
+
+def pension_timing(normal_monthly: int, shift_months, birth_year: int | None = None) -> dict:
+    """정상 노령연금 월액 기준으로 앞당김(음수)·늦춤(양수) 월액과 누적액이 역전되는 시점."""
+    base = positive(normal_monthly, "정상 노령연금 월액")
+    x = number(shift_months, "조정 개월 수")
+    if x.denominator != 1 or not -60 <= x <= 60 or x == 0:
+        raise InputError("앞당김·늦춤 개월 수는 1~60 사이 정수로 넣어 주세요(앞당김은 음수)")
+    m = int(x)
+    inputs = {"normal_monthly": normal_monthly, "shift_months": shift_months, "birth_year": birth_year}
+    early = m < 0
+    rate = Fraction(5 if early else 6, 1000) * abs(m)
+    adj = int(base * (1 - rate if early else 1 + rate))
+    # 둘 다 정상 개시월을 기준(0)으로 센다. 조기: E*(m+t) = N*t → t = E*m/(N-E)
+    # 연기: N*t = D*(t-m) → t = D*m/(D-N) (정상 개시 후). 절사 전 월액으로 계산한다.
+    adj_exact = base * (1 - rate if early else 1 + rate)
+    adj = int(adj_exact)
+    t = adj_exact * abs(m) / (base - adj_exact) if early else adj_exact * m / (adj_exact - base)
+    after = -(-t.numerator // t.denominator)
+    exact = t.denominator == 1
+    label = "조기" if early else "연기"
+    when = f"정상 개시 후 {after}개월({after // 12}년 {after % 12}개월)" + ("에 누적 수령액이 같아지고" if exact else "째에 누적 수령액이 처음 역전되고")
+    extra = {"월액_비교": {"정상": base, label: adj, "월_차이": adj - base,
+                         "조정률": f"{'-' if early else '+'}{rate * 100:g}%".replace("/", "÷")},
+             "손익분기": when + (", 그보다 오래 받으면 정상 수령이 유리합니다" if early else ", 그보다 오래 받으면 연기가 유리합니다")}
+    if birth_year not in (None, "", 0):
+        y = count(birth_year, "출생연도")
+        if not 1950 <= y <= 2010:
+            raise InputError("출생연도를 확인해 주세요")
+        na = _normal_age(y) * 12
+        start = na + m
+        be = na + after
+        extra["개시_나이"] = {"정상": f"만 {na // 12}세", label: f"만 {start // 12}세" + (f" {start % 12}개월" if start % 12 else "")}
+        extra["손익분기_나이"] = f"만 {be // 12}세 {be % 12}개월"
+    extra["주의"] = ("물가 연동·세금·건강보험료는 반영하지 않은 명목 비교입니다. "
+                   + ("조기노령연금은 감액률이 평생 유지되고, A값을 넘는 소득이 생기면 지급이 정지됩니다." if early else
+                      "전액 연기 기준이며(일부 연기는 계산하지 않음), 부양가족연금액·지급정지 기간은 가산되지 않고, 연금이 늘면 건강보험 피부양자 소득요건에 걸릴 수 있습니다."))
+    return _out(adj, "추정", ["pension_timing"], inputs, **extra)

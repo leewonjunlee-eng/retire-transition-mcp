@@ -272,8 +272,47 @@ def test_ui_after_2027_is_estimate():
     assert r.ui_benefit(50_000, separation_date="2027-06-01")["status"] == "확인 필요"
 
 
+def _raises(call):
+    try:
+        call()
+    except r.InputError:
+        return
+    raise AssertionError("InputError expected")
+
+def test_severance_pay():
+    out = r.severance_pay("1996-10-01", "2026-09-30", 18_000_000, 12_000_000, 1_200_000)
+    # (18,000,000 + 3,000,000 + 300,000) ÷ 92일 = 231,521.7원 × 30 × 10,957 ÷ 365
+    assert out["steps"]["1일_평균임금"] == 231_521 and out["재직일수"] == 10_957
+    assert out["value"] == 208_502_769 and out["status"] == "추정"
+    assert out["지급기한"].startswith("2026-10-15")
+    assert r.severance_pay("2026-01-01", "2026-10-30", 6_000_000)["status"] == "해당 없음"
+    assert r.severance_pay("2024-01-01", "2024-12-30", 9_000_000)["status"] == "해당 없음"  # 365일이어도 달력 1년 미만
+    assert r.severance_pay("2024-01-01", "2024-12-31", 9_000_000)["status"] == "추정"
+    assert r.severance_pay("2020-01-01", "2026-09-30", 9_000_000, excluded_period=True)["status"] == "보류"
+    assert r.severance_pay("2020-01-01", "2026-09-30", 9_000_000, plan="DC형")["value"] is None
+    assert r.severance_pay("2020-01-01", "2026-09-30", 9_000_000, weekly_hours=14)["status"] == "해당 없음"
+    low = r.severance_pay("2024-01-01", "2026-09-30", 3_000_000, ordinary_daily_wage=50_000)
+    assert low["steps"]["적용"].startswith("통상임금")
+    _raises(lambda: r.severance_pay("2026-10-01", "2026-09-30", 1))
+
+
+def test_pension_timing():
+    e = r.pension_timing(1_000_000, -60, 1962)
+    assert e["value"] == 700_000 and e["손익분기_나이"] == "만 74세 8개월"
+    d = r.pension_timing(1_000_000, 60, 1966)
+    assert d["value"] == 1_360_000 and d["개시_나이"]["연기"] == "만 69세"
+    assert r.pension_timing(1_000_000, -24)["value"] == 880_000
+    # Codex 검산: 120만 원을 12개월 옮기면 조기는 정상 개시 후 188개월째 동률, 연기는 179개월째 처음 역전
+    assert "188개월" in r.pension_timing(1_200_000, -12)["손익분기"]
+    assert "179개월" in r.pension_timing(1_200_000, 12)["손익분기"]
+    assert r.pension_timing(1_000_000, -12, 1958)["개시_나이"]["정상"] == "만 62세"
+    for bad in (0, 61, -61, 1.5):
+        _raises(lambda: r.pension_timing(1_000_000, bad))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
