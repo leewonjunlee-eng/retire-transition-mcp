@@ -249,6 +249,29 @@ def test_ics_uid_differs_between_cases():
     assert not (uid(c) & uid(e))
 
 
+
+def test_fractional_inputs_never_crash():
+    # 4시간 30분 = 10,320 x 4.5 x 80% = 37,152 (버림)
+    for h in (4.5, "4.5", "4시간 30분"):
+        assert r.ui_benefit(50_000, daily_hours=h)["value"]["1일_구직급여"] == 37_152
+    # 근속 29년 6개월은 30년과 같은 세액(1년 미만 끝수는 1년)
+    assert r.retirement_tax(200_000_000, 29.5)["steps"] == r.retirement_tax(200_000_000, 30)["steps"]
+    # 개월 수 끝수는 지어내지 않고 되묻는다(서버 safe()에서 보류로 바뀜)
+    for fn in (lambda: r.nhis_voluntary(11.5, None, 186_000, 124_000),
+               lambda: r.pension_income_check(50_000_000, 6.5)):
+        try:
+            fn(); assert False
+        except r.InputError as e:
+            assert "정수" in str(e)
+    assert r.nhis_voluntary(12.0, None, 186_000, 124_000)["value"] == 62_000
+
+
+def test_ui_after_2027_is_estimate():
+    u = r.ui_benefit(50_000, 55, 12, separation_date="2028-01-15")
+    assert u["status"] == "추정" and "2028" in u["기준값_변경"]
+    assert r.ui_benefit(50_000, separation_date="2027-06-01")["status"] == "확인 필요"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

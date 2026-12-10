@@ -47,7 +47,7 @@ def safe(fn):
 
 @mcp.tool(annotations=PURE)
 @safe
-def retirement_tax(retirement_pay: int, service_years: int | None = None,
+def retirement_tax(retirement_pay: int, service_years: float | None = None,
                    hire_date: str | None = None, retire_date: str | None = None,
                    excluded_months: int = 0, irp_transfer: int = 0, withheld_before_transfer: bool = False,
                    payment_date: str | None = None, transfer_date: str | None = None) -> dict:
@@ -91,7 +91,7 @@ def deadlines(base_date: str, separation_date: str | None = None, payment_date: 
 
 @mcp.tool(annotations=PURE)
 @safe
-def nhis_compare(months_insured_in_18: int, regional_premium: int | None = None,
+def nhis_compare(months_insured_in_18: float, regional_premium: int | None = None,
                  avg_monthly_salary: int | None = None, voluntary_notice: int | None = None) -> dict:
     """건강보험 지역가입 고지액과 임의계속가입 보험료를 비교한다.
     자격: 퇴직 전 18개월 중 직장가입 12개월 이상. 공단 안내액(voluntary_notice)이 있으면 우선 사용,
@@ -101,7 +101,7 @@ def nhis_compare(months_insured_in_18: int, regional_premium: int | None = None,
 
 @mcp.tool(annotations=PURE)
 @safe
-def pension_income_check(annual_gross_salary: int, months_worked: int, business_income: int = 0,
+def pension_income_check(annual_gross_salary: int, months_worked: float, business_income: int = 0,
                          pension_type: str = "조기", monthly_pension: int | None = None) -> dict:
     """재취업 소득이 국민연금에 주는 영향. pension_type='조기'면 월평균소득금액이 A값(3,193,511원)을
     넘을 때 지급정지, '정상'이면 재직자 감액액(월)을 계산한다. 월급이 아니라 근로소득금액 기준.
@@ -113,11 +113,11 @@ def pension_income_check(annual_gross_salary: int, months_worked: int, business_
 @safe
 def unemployment_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None = None,
                          insured_years: float | None = None, disabled: bool = False,
-                         separation_date: str | None = None, daily_hours: int | None = None) -> dict:
+                         separation_date: str | None = None, daily_hours: float | None = None) -> dict:
     """구직급여: 1일 지급액(이직 전 1일 평균임금×60%, 상한 68,100원·하한 66,048원)과
     소정급여일수(이직일 나이 50세 이상/장애인 여부 × 피보험기간, 120~270일).
     이직일(separation_date)을 주면 그해 기준값을 쓴다(2027.1.1 이후 이직은 하한 68,480원).
-    daily_hours(이직 전 1일 소정근로시간, 8 미만 단시간)를 주면 하한을 최저임금×시간×80%로 계산한다."""
+    daily_hours(이직 전 1일 소정근로시간, 8 미만 단시간, 4.5처럼 소수 가능)를 주면 하한을 최저임금×시간×80%로 계산한다."""
     return r.ui_benefit(avg_daily_wage, age_at_separation, insured_years, disabled, separation_date, daily_hours)
 
 

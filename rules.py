@@ -107,6 +107,31 @@ def positive(v, label: str, allow_zero: bool = False) -> int:
     return n
 
 
+def number(v, label: str) -> Fraction:
+    """시간·연수·개월 수. "4.5"·4.5·"4시간 30분"은 받아 정확한 분수로 바꾼다."""
+    try:
+        if isinstance(v, str):
+            s = v.replace(",", "").strip()
+            m = re.fullmatch(r"(\d+)\s*시간(?:\s*(\d+)\s*분)?", s)
+            return Fraction(int(m[1])) + Fraction(int(m[2] or 0), 60) if m else Fraction(s.rstrip("년개월시간 "))
+        return Fraction(str(v)) if isinstance(v, float) else Fraction(int(v))
+    except (TypeError, ValueError, ZeroDivisionError) as e:
+        raise InputError(f"{label}은(는) 숫자여야 합니다") from e
+
+
+def count(v, label: str, allow_zero: bool = False, round_up: bool = False) -> int:
+    """개월·연수 정수. 끝수는 round_up이면 올리고(근속연수: 1년 미만은 1년), 아니면 판정을 지어내지 않고 되묻는다."""
+    x = number(v, label)
+    if x.denominator != 1:
+        if not round_up:
+            raise InputError(f"{label}은(는) 정수로 넣어 주세요(끝수 처리는 기관 기준을 확인해야 합니다)")
+        x = Fraction(-(-x.numerator // x.denominator))
+    n = int(x)
+    if n < 0 or (n == 0 and not allow_zero):
+        raise InputError(f"{label}은(는) {'0 이상' if allow_zero else '1 이상'}이어야 합니다")
+    return n
+
+
 def add_months(d: date, months: int) -> date:
     y, m = divmod(d.month - 1 + months, 12)
     y, m = d.year + y, m + 1
@@ -211,7 +236,7 @@ def basic_tax(base: int) -> int:
 
 def retirement_tax(retirement_pay: int, years: int) -> dict:
     retirement_pay = positive(retirement_pay, "퇴직급여")
-    years = positive(years, "근속연수")
+    years = count(years, "근속연수", round_up=True)  # 근속연수 1년 미만 끝수는 1년(service_years와 같은 올림)
     sd = service_deduction(years)
     after = max(retirement_pay - sd, 0)
     converted = after * 12 // years
@@ -325,7 +350,7 @@ def deadlines(base_date: str, separation_date: str | None, payment_date: str | N
 # ---------- 4. 건강보험 비교 ----------
 def nhis_voluntary(months_insured_in_18: int, avg_monthly_salary: int | None,
                    regional_premium: int | None, voluntary_notice: int | None = None) -> dict:
-    months = positive(months_insured_in_18, "18개월 중 직장가입 개월 수", allow_zero=True)
+    months = count(months_insured_in_18, "18개월 중 직장가입 개월 수", allow_zero=True)
     if months > 18:
         raise InputError("18개월 중 직장가입 개월 수는 18 이하여야 합니다")
     inputs = {"18개월중_직장가입개월": months, "보수월액평균": avg_monthly_salary,
@@ -395,7 +420,7 @@ def pension_income_check(annual_gross_salary: int, months_worked: int,
                          business_income: int = 0, pension_type: str = "조기",
                          monthly_pension: int | None = None) -> dict:
     gross = positive(annual_gross_salary, "총급여", allow_zero=True)
-    months = positive(months_worked, "종사 개월 수")
+    months = count(months_worked, "종사 개월 수")
     if months > 12:
         raise InputError("종사 개월 수는 12 이하여야 합니다")
     biz = positive(business_income, "사업소득금액", allow_zero=True)
@@ -440,16 +465,19 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
     new_year = bool(sep and sep >= date(2027, 1, 1))
     floor = UI_DAILY_FLOOR_2027 if new_year else UI_DAILY_FLOOR
     if daily_hours is not None:
-        hours = positive(daily_hours, "1일 소정근로시간")
-        if hours > 8:
-            raise InputError("1일 소정근로시간은 8시간 이하로 넣어 주세요")
-        floor = MIN_WAGE[2027 if new_year else 2026] * hours * 80 // 100
+        hours = number(daily_hours, "1일 소정근로시간")
+        if not 0 < hours <= 8:
+            raise InputError("1일 소정근로시간은 0보다 크고 8시간 이하로 넣어 주세요")
+        floor = int(MIN_WAGE[2027 if new_year else 2026] * hours * 80 / 100)  # 원 미만 버림
     cap = max(UI_DAILY_CAP, floor)  # 고용보험법 §46②: 최저구직급여일액이 상한보다 크면 최저액
     out = {}
     extra = {}
     if new_year:
         extra["기준값_변경"] = (f"2027.1.1 이후 이직이라 2027 최저임금 기준 하한 {floor:,}원을 적용했습니다. "
                              "상한 개정 시행령이 공포되면 상한이 달라질 수 있습니다")
+    if sep and sep.year >= 2028:
+        extra["기준값_변경"] = (f"{sep.year}년 이직의 최저임금·상한은 기준표에 없어 2027 값(하한 {floor:,}원)으로 추정했습니다. "
+                             "고용센터에서 그해 기준값을 확인해야 합니다")
     if avg_daily_wage is not None:
         wage = positive(avg_daily_wage, "1일 평균임금")
         raw = wage * 60 // 100
@@ -467,7 +495,8 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
             out["총액_최대"] = out["1일_구직급여"] * days
     if not out:
         return held("1일 평균임금, 또는 이직일 나이와 피보험기간이 필요합니다", inputs)
-    return _out(out, "확인 필요" if new_year else "확정", ["ui_amount", "ui_days"], inputs,
+    status = "추정" if sep and sep.year >= 2028 else ("확인 필요" if new_year else "확정")
+    return _out(out, status, ["ui_amount", "ui_days"], inputs,
                 note="수급자격 인정(비자발적 이직 등)은 고용센터가 판정합니다.", **extra)
 
 
