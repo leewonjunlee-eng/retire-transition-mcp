@@ -10,11 +10,12 @@ from fractions import Fraction
 
 import calendar
 import hashlib
+import math
 import re
 import json
 from datetime import date, timedelta
 
-RULES_VERSION = "2026.12-r7"
+RULES_VERSION = "2026.12-r8"
 
 # ---------- 공식 상수 ----------
 A_VALUE_2026 = 3_193_511  # 국민연금 A값(2026)
@@ -273,7 +274,11 @@ def deferral(national_tax: int, retirement_pay: int, transferred: int, withheld:
     # 원천징수영수증 작성방법: 환급 시 분모는 퇴직소득에서 처음 원천징수한 "소득세 등"(국세+지방소득세)을 뺀 금액
     base = retirement_pay - national_tax - national_tax // 10 if withheld else retirement_pay
     deferred = national_tax if transferred >= base else national_tax * transferred // base
-    return _out(deferred, "확정", ["deferral"], inputs,
+    status, note = "확정", {}
+    if withheld and not (pay and moved):
+        status = "추정"
+        note = {"주의": "퇴직금 지급일과 IRP 입금일을 모두 알아야 60일 안 이체(환급 대상)인지 확정할 수 있습니다"}
+    return _out(deferred, status, ["deferral"], inputs, **note,
                 steps={"이연퇴직소득세": deferred, "이연지방세": deferred // 10, "분모": base,
                        "이체하지_않은_몫_국세": national_tax - deferred})
 
@@ -466,14 +471,19 @@ def ui_benefit(avg_daily_wage: int | None = None, age_at_separation: int | None 
     sep = parse_date(separation_date, "이직일")
     new_year = bool(sep and sep >= date(2027, 1, 1))
     floor = UI_DAILY_FLOOR_2027 if new_year else UI_DAILY_FLOOR
+    extra = {}
     if daily_hours is not None:
         hours = number(daily_hours, "1일 소정근로시간")
         if not 0 < hours <= 8:
             raise InputError("1일 소정근로시간은 0보다 크고 8시간 이하로 넣어 주세요")
-        floor = int(MIN_WAGE[2027 if new_year else 2026] * hours * 80 / 100)  # 원 미만 버림
+        # 이직확인서 1일 소정근로시간은 정수(1시간 이하~8시간 이상). 고용노동부 안내(1350, 2026.9.1):
+        # 소수 첫째 자리에서 올림(예: 3.05→3, 4.5→5)
+        whole = max(1, math.ceil(Fraction(math.floor(hours * 10), 10)))
+        if whole != hours:
+            extra["소정근로시간"] = f"{float(hours):g}시간은 이직확인서 기준 {whole}시간으로 계산했습니다(소수 첫째 자리에서 올림)"
+        floor = int(MIN_WAGE[2027 if new_year else 2026] * whole * 80 / 100)  # 원 미만 버림
     cap = max(UI_DAILY_CAP, floor)  # 고용보험법 §46②: 최저구직급여일액이 상한보다 크면 최저액
     out = {}
-    extra = {}
     if new_year:
         extra["기준값_변경"] = (f"2027.1.1 이후 이직이라 2027 최저임금 기준 하한 {floor:,}원을 적용했습니다. "
                              "상한 개정 시행령이 공포되면 상한이 달라질 수 있습니다")

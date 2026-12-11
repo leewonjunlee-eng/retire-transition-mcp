@@ -251,9 +251,13 @@ def test_ics_uid_differs_between_cases():
 
 
 def test_fractional_inputs_never_crash():
-    # 4시간 30분 = 10,320 x 4.5 x 80% = 37,152 (버림)
+    # 이직확인서 정수 시간(소수 첫째 자리에서 올림): 4시간 30분 → 5시간 = 10,320 x 5 x 80% = 41,280
     for h in (4.5, "4.5", "4시간 30분"):
-        assert r.ui_benefit(50_000, daily_hours=h)["value"]["1일_구직급여"] == 37_152
+        u = r.ui_benefit(50_000, daily_hours=h)
+        assert u["value"]["1일_구직급여"] == 41_280 and "5시간" in u["소정근로시간"]
+    assert r.ui_benefit(10_000, daily_hours=3.05)["value"]["1일_구직급여"] == 24_768  # 3.05 → 3
+    assert r.ui_benefit(5_000, daily_hours=0.5)["value"]["1일_구직급여"] == 8_256    # 1시간 이하 → 1
+    assert "소정근로시간" not in r.ui_benefit(50_000, daily_hours=4)
     # 근속 29년 6개월은 30년과 같은 세액(1년 미만 끝수는 1년)
     assert r.retirement_tax(200_000_000, 29.5)["steps"] == r.retirement_tax(200_000_000, 30)["steps"]
     # 개월 수 끝수는 지어내지 않고 되묻는다(서버 safe()에서 보류로 바뀜)
@@ -313,6 +317,13 @@ def test_pension_timing():
     assert r.pension_timing(1_000_000, -12, 1958)["개시_나이"]["정상"] == "만 62세"
     for bad in (0, 61, -61, 1.5):
         _raises(lambda: r.pension_timing(1_000_000, bad))
+
+
+def test_refund_without_dates_is_estimate():
+    assert r.deferral(3_450_000, 200_000_000, 196_205_000, withheld=True)["status"] == "추정"
+    assert r.deferral(3_450_000, 200_000_000, 196_205_000, withheld=True,
+                      payment_date="2026-10-01", transfer_date="2026-11-01")["status"] == "확정"
+    assert r.deferral(3_450_000, 200_000_000, 200_000_000)["status"] == "확정"
 
 
 if __name__ == "__main__":
